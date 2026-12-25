@@ -208,7 +208,7 @@ int main(int c, char **v) {
     for (;;) {
         bool t = trash_full(); if (t != tfull) { tfull = t; win_redraw(); } if (desk && n) e[0].size = tfull; if (dr.w) { rect r = dr; dr = (rect){0}; paint(r); } win_flush();
         struct pollfd p[2] = {{win.fd, POLLIN, 0}, {ino, POLLIN, 0}}; poll(p, 2, npid ? 100 : stale && (naming || dragging || band) ? 300 : -1); if (p[0].revents && !win_dispatch()) exit(0);
-        if (p[1].revents) { static char q[4096]; while (read(ino, q, sizeof q) > 0) {} stale = true; }
+        if (p[1].revents) { static char q[4096]; s64 k; while ((k = read(ino, q, sizeof q)) > 0) for (s64 i = 0; i < k; i += 16 + *(u32 *)(q + i + 12)) if (*(u32 *)(q + i + 4) != 0x8000) stale = true; }   // 0x8000 only says that load() dropped its old watch; loading again for it would never end
         int st, r; while ((r = waitpid(-1, &st, 1)) > 0) for (int i = 0; i < npid; i++) if (pids[i] == r) { pids[i] = pids[--npid]; stale = true; if (st) say("Some of it could not be done"); } if (stale && !naming && !dragging && !band && !menu_open()) load();
     }
 }
