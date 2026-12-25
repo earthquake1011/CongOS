@@ -1,6 +1,6 @@
 # CongOS
 
-An operating system written from scratch: kernel, desktop, network stack, TLS, shell and applications. No code from Linux or another system, except two chip drivers that follow existing open ones (see the headers). It runs unmodified Linux programs through the Linux system call interface.
+An operating system written from scratch: kernel, desktop, network stack, TLS, shell and applications. No code from Linux or another system, except three chip drivers that follow existing open ones (see the headers). It runs unmodified Linux programs through the Linux system call interface.
 
 ## What the owner wants
 - Self-written, small, fast, no junk. No new dependencies in the system itself.
