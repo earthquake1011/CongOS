@@ -238,19 +238,21 @@ static void motion(void) {
 static void release(int b) { if (drag && !dragmode && !b) { cl *c = drag; int hw = W / 2, hh = H - PANEL_H - TITLE_H; if (my <= 2) maximize(c); else if (mx <= 2 || mx >= W - 3) { c->old = c->r; place(c, (rect){mx <= 2 ? 1 : hw + 1, TITLE_H, hw - 2, hh}); } } if (!b) drag = 0; }
 static char raw[40]; static int nraw; static u32 shown[40]; static int nshown;
 static void deliver(cl *a, msg k) { if (sopen) { if (k.d) skey(k.a, k.b, k.c); } else if (a) send(a, k); }
+static bool num = true;                                              // Num Lock
+static void lights(void) { struct input e = {.type = 17, .code = 0, .val = (num ? 1 : 0) | (caps ? 2 : 0)}; write(inp, &e, sizeof e); }
 static void key(int code, int val) {
     static const char lo[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ", up[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "; static bool super_used;
     int m = code == 42 || code == 54 ? MOD_SHIFT : code == 29 || code == 97 ? MOD_CTRL : code == 56 || code == 100 ? MOD_ALT : code == 125 || code == 126 ? MOD_SUPER : 0;
     if (m) { if (val) mods |= m; else mods &= ~m; if (m == MOD_SUPER) { if (val == 1) super_used = false; else if (!val && !super_used) { sopen_set(false); open_menu(); } } return; }
     if (code >= 113 && code <= 115) { if (val && vol >= 0) { vol_look(); if (code == 113) { if (val == 1) vol_set(vol, !vmute); } else vol_set(vol + (code == 115 ? 4 : -4), false); vshow = now_ns() + 1500000000; vol_open(true); } return; }
     if (val && mods & MOD_SUPER) { super_used = true; cl *a = active(); if (code == K_SPACE) { vi = !vi; nraw = nshown = 0; damage(panel()); } if (code == K_ENTER) launch(apps[1].argv); if (code == 18) launch(apps[0].argv); if (code == 31) { close_menus(); sopen_set(!sopen); } if (a && code == K_UP && !a->max) maximize(a); if (a && code == K_DOWN) { if (a->max) maximize(a); else minimize(a); } if (a && (code == K_LEFT || code == K_RIGHT)) { if (a->max) { a->max = false; a->r = a->old; } place(a, (rect){code == K_LEFT ? 1 : W / 2 + 1, TITLE_H, W / 2 - 2, H - PANEL_H - TITLE_H}); damage(screen()); } return; }
-    if (code == 58) { if (val == 1) caps = !caps; return; }
+    if (code == 58 || code == 69) { if (val == 1) { if (code == 58) caps = !caps; else num = !num; lights(); } return; }
     if (val == 1 && (mods & 3) == 3 && code == K_ESC) { char *a[] = {"tasks", 0}; launch(a); return; }   // Ctrl+Shift+Esc
     if (val && mods & MOD_ALT && code == K_TAB) { cl *l = 0; for (cl *c = top; c; c = c->below) if (c->mapped) l = c; if (l && l != active()) raise(l); return; }
     if (val && mods & MOD_ALT && code == K_F4) { send(active(), (msg){.type = M_CLOSE}); return; }
     if (val && (menu || ctx) && code == K_ESC) { close_menus(); return; }
     int c = 0; if (code < (int)sizeof lo) { bool sh = mods & MOD_SHIFT; c = lo[code]; if (c >= 'a' && c <= 'z' ? sh != caps : sh) c = up[code]; } else if (code == 98) c = '/'; else if (code == K_KPENTER) c = '\n';
-    if (code >= 71 && code <= 83 && code != 74 && code != 78) { static const u8 kp[] = {K_HOME, K_UP, K_PGUP, 0, K_LEFT, 0, K_RIGHT, 0, K_END, K_DOWN, K_PGDN, K_INS, K_DEL}; code = kp[code - 71]; c = 0; } else if (code == 74) c = '-'; else if (code == 78) c = '+';
+    if (code >= 71 && code <= 83 && code != 74 && code != 78) { static const u8 kp[] = {K_HOME, K_UP, K_PGUP, 0, K_LEFT, 0, K_RIGHT, 0, K_END, K_DOWN, K_PGDN, K_INS, K_DEL}; static const u8 dg[] = {8, 9, 10, 0, 5, 6, 7, 0, 2, 3, 4, 11, 52}; int i = code - 71; code = num ? dg[i] : kp[i]; c = num ? "789-456+1230."[i] : 0; } else if (code == 74) c = '-'; else if (code == 78) c = '+';
     if (menu && val && c > 32 && !(mods & (MOD_CTRL | MOD_ALT))) { close_menus(); sopen_set(true); }   // typing in the menu starts a search
     cl *a = active(); if (!a && !sopen) return;
     msg k = {.type = M_KEY, .a = code, .b = mods, .c = c, .d = val};
@@ -293,6 +295,7 @@ static bool client(cl *c) {
     } else if (fd >= 0) close(fd);
     if (m.type == M_DAMAGE && c->mapped && !c->min) damage(rect_and((rect){c->r.x + m.a, c->r.y + m.b, m.c, m.d}, c->r));
     if (m.type == M_TITLE) { m.s[63] = 0; strlcpy(c->title, m.s, 64); damage((rect){c->r.x, c->r.y - TITLE_H, c->r.w, TITLE_H}); damage(panel()); }
+    if (m.type == M_RAISE) { m.s[63] = 0; for (cl *w = top; w; w = w->below) if (w->mapped && *m.s && strstr(w->title, m.s)) { raise(w); break; } }
     if (m.type == M_PLAIN) { c->plain = m.a; nraw = nshown = 0; damage(panel()); }
     if (m.type == M_POWER) { extern int powerask; powerask = m.a + 1; }
     if (m.type == M_WALLPAPER) { m.s[231] = 0; conf_set("wallpaper", m.s); set_wall(m.s); }
@@ -301,7 +304,7 @@ static bool client(cl *c) {
 int main(void) {
     u32 in[4]; int f = open("/dev/fb0", O_RDWR | O_CLOEXEC, 0); if (f < 0 || ioctl(f, 0x4600, in) < 0) { dprintf(2, "desk: no display\n"); sleep_ms(5000); return 1; }
     W = in[0]; H = in[1]; bgr = in[3]; u32 *p = mmap(0, (u64)in[2] * H * 4, 3, 1, f, 0); fb = surf_wrap(p, W, H, in[2]); back = surf_new(W, H); wall = surf_new(W, H); glass = surf_new(W, H); fonts_init(); mx = W / 2; my = H / 2;
-    inp = open("/dev/input/event0", O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0); int nfd = open("/dev/notice", O_RDONLY | O_CLOEXEC, 0); unlink("/run/desk"); lsock = SC(41, 1, 1 | O_CLOEXEC | O_NONBLOCK, 0, 0, 0, 0); struct { u16 f; char p[32]; } a = {1, "/run/desk"}; SC(49, lsock, &a, 14, 0, 0, 0); SC(50, lsock, 8, 0, 0, 0, 0);
+    inp = open("/dev/input/event0", O_RDWR | O_NONBLOCK | O_CLOEXEC, 0); lights(); int nfd = open("/dev/notice", O_RDONLY | O_CLOEXEC, 0); unlink("/run/desk"); lsock = SC(41, 1, 1 | O_CLOEXEC | O_NONBLOCK, 0, 0, 0, 0); struct { u16 f; char p[32]; } a = {1, "/run/desk"}; SC(49, lsock, &a, 14, 0, 0, 0); SC(50, lsock, 8, 0, 0, 0, 0);
     mkdir("/root/Desktop", 0755); chdir("/root"); char wp[232]; conf_get("wallpaper", wp, sizeof wp); set_wall(wp); scan_icons(); { char *t = read_file("/root/.config/recent", 0); for (char *l = t; l && *l && nrecent < 16;) { char *e = strchr(l, '\n'); if (e) *e = 0; strlcpy(recent[nrecent++], l, 300); if (!e) break; l = e + 1; } free(t); } u64 min = 0, frames = now_ns();
     for (;;) {
         for (int i = 0; i < ndmg; i++) compose(dmg[i]);

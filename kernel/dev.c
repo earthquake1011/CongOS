@@ -22,9 +22,11 @@ static s64 in_read(struct file *f, void *b, u64 n, s64 *p) {
     u64 k = 0; while (ir != iw && k + sizeof(struct iev) <= n) { memcpy((u8 *)b + k, &iq[ir++ % NQ], sizeof(struct iev)); k += sizeof(struct iev); } return k;
 }
 static int in_poll(struct file *f, struct pollent *e) { ev_add(&ievq, e); return ir != iw ? POLLIN : 0; }
-static const struct fops in_ops = {.read = in_read, .poll = in_poll};
+static s64 in_write(struct file *f, const void *b, u64 n, s64 *p);
+static const struct fops in_ops = {.read = in_read, .poll = in_poll, .write = in_write};
 static void kbd_byte(u8 b) {
     static bool ext; static u8 skip; static const u8 emap[128] = {[0x1c] = 96, [0x1d] = 97, [0x20] = 113, [0x2e] = 114, [0x30] = 115, [0x35] = 98, [0x37] = 99, [0x38] = 100, [0x47] = 102, [0x48] = 103, [0x49] = 104, [0x4b] = 105, [0x4d] = 106, [0x4f] = 107, [0x50] = 108, [0x51] = 109, [0x52] = 110, [0x53] = 111, [0x5b] = 125, [0x5c] = 126, [0x5d] = 127, [0x5e] = 116, [0x5f] = 142};
+    if (b == 0xfa || b == 0xfe) return;                             // the keyboard's answer to a command
     if (skip) { skip--; return; }
     if (b == 0xe1) { skip = 2; return; }
     if (b == 0xe0) { ext = true; return; }
@@ -47,6 +49,9 @@ static void ps2_irq(void *a) { for (int i = 0; i < 32; i++) { u8 s = inb(0x64); 
 // Some laptops describe the keyboard interrupt only in ACPI bytecode. If it does not arrive, polling keeps the keyboard alive.
 static void ps2_poll(void *a) { for (;;) { u8 s = inb(0x64); if (s & 1 && s != 0xff) ps2_irq(0); u64 f = irq_save(); wait_on(0, now_ns() + 10000000); irq_restore(f); } }
 static bool ps2_wait(bool in) { for (int i = 0; i < 10000; i++) { u8 s = inb(0x64); if (in ? s & 1 : !(s & 2)) return true; udelay(10); } return false; }
+static s64 in_write(struct file *f, const void *b, u64 n, s64 *p) {     // the desktop sets the Num Lock (1) and Caps Lock (2) lights
+    (void)f; (void)p; struct iev e; if (n != sizeof e) return -EINVAL; memcpy(&e, b, n); if (e.type != 17) return -EINVAL; if (inb(0x64) == 0xff) return n; ps2_wait(false); outb(0x60, 0xed); sleep_ns(8000000); ps2_wait(false); outb(0x60, (e.val & 3) << 1); return n;
+}
 static void ps2_cmd(u8 c) { ps2_wait(false); outb(0x64, c); }
 static int ps2_get(void) { return ps2_wait(true) ? inb(0x60) : -1; }
 static int aux(u8 c) { ps2_cmd(0xd4); ps2_wait(false); outb(0x60, c); return ps2_get(); }

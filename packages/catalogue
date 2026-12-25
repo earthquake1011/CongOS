@@ -1,4 +1,4 @@
-serial 1798209909
+serial 1798214594
 
 name claude
 version latest
@@ -15,7 +15,7 @@ version latest
 about Web browser
 needs desktop-support
 kind alpine
-packages firefox font-noto mailcap alsa-plugins
+packages firefox font-noto mailcap alsa-plugins dbus
 
 name desktop-support
 version 3

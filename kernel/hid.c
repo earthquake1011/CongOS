@@ -2,7 +2,7 @@
 #include "pci.h"
 struct field { u8 id, flags, size, slot; u16 off, page, usage; s32 lmin, lmax; };      // one value per field; slot = finger collection number
 struct hid { int modeid; struct field f[256]; int n; bool ids, pad; int nslot; u8 keys[32], mods; u32 btn; int maxx, maxy;
-    int lx, ly, lc, startx, starty, travel, sx, sy; u64 down; int maxc; bool tapheld; };
+    int lx, ly, lc, startx, starty, travel, sx, sy; u64 down, tapped; int maxc; bool again, drag; };
 struct glob { u16 page; s32 lmin, lmax; u32 size, count; u8 id; };
 struct hid *hid_parse(const u8 *d, int len) {
     struct hid *h = kzalloc(sizeof *h); h->modeid = -1; struct glob g = {0}, st[4]; int sp = 0; u32 us[64], nu = 0, umin = 0, umax = 0; bool range = false; u16 bits[256] = {0}; int depth = 0, fdepth = -1, slot = 0;
@@ -39,14 +39,17 @@ static const u8 modmap[8] = {29, 42, 56, 125, 97, 54, 100, 126};
 static void touch(struct hid *h, int n, int x, int y, bool click) { // n fingers; x,y = mean position, scaled so the pad is about 1200 units wide
     u64 t = now_ns(); bool sync = false;
     if (n != h->lc) {
-        if (!h->lc) { h->down = t; h->travel = 0; h->maxc = 0; }
+        if (!h->lc) { h->down = t; h->travel = 0; h->maxc = 0; h->again = t - h->tapped < 250000000; }
         h->maxc = MAX(h->maxc, n);
-        if (!n && t - h->down < 220000000 && h->travel < 25 && !h->btn) { int b = h->maxc == 1 ? 0x110 : h->maxc == 2 ? 0x111 : 0x112; input_event(1, b, 1); input_event(0, 0, 0); input_event(1, b, 0); sync = true; }
+        if (!n && t - h->down < 220000000 && h->travel < 25 && !h->btn) { int b = h->maxc == 1 ? 0x110 : h->maxc == 2 ? 0x111 : 0x112; input_event(1, b, 1); input_event(0, 0, 0); input_event(1, b, 0); sync = true; if (b == 0x110) h->tapped = t; }
+        if (h->drag && !n) { input_event(1, 0x110, 0); h->drag = false; sync = true; }
         h->sx = h->sy = 0;
     } else if (n) {
         int dx = x - h->lx, dy = y - h->ly; h->travel += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-        if (n == 1 && (h->travel > 6 || t - h->down > 150000000)) { if (dx) input_event(2, 0, dx); if (dy) input_event(2, 1, dy); sync = dx || dy; }
-        if (n == 2) { h->sy -= dy; while (h->sy >= 24) { input_event(2, 8, 1); h->sy -= 24; sync = true; } while (h->sy <= -24) { input_event(2, 8, -1); h->sy += 24; sync = true; } }
+        if (n == 1 && h->again && !h->drag && !h->btn && h->travel > 12) { input_event(1, 0x110, 1); input_event(0, 0, 0); h->drag = true; }      // tap, then touch again and move: drags, for example to select text
+        if (n > 1 && (h->btn || h->drag)) { dx *= n; dy *= n; }     // one finger holds the button, another moves: the mean goes only part of the way
+        if ((n == 1 || h->btn || h->drag) && (h->travel > 6 || t - h->down > 150000000)) { if (dx) input_event(2, 0, dx); if (dy) input_event(2, 1, dy); sync = dx || dy; }
+        else if (n == 2) { h->sy -= dy; while (h->sy >= 24) { input_event(2, 8, 1); h->sy -= 24; sync = true; } while (h->sy <= -24) { input_event(2, 8, -1); h->sy += 24; sync = true; } }
     }
     if (click) h->travel = 1000;                                    // a pressed button is not also a tap
     h->lx = x; h->ly = y; h->lc = n;

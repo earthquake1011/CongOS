@@ -72,6 +72,8 @@ static void feed(const u8 *p, s64 n) {
 }
 static cell *vrow(int y) { return view > y ? sb + (u64)((sbh - view + y + SB) % SB) * cols : at(y - view); }
 static bool insel(int x, int y) { if (!sel) return false; int a = sely0 * cols + selx0, b = sely1 * cols + selx1, p = (y - view) * cols + x; return a <= b ? p >= a && p <= b : p >= b && p <= a; }
+static int hx0, hy0, hx1 = -1, hy1;                                     // the link under the mouse; hx1 < 0: none
+static bool hot(int x, int y) { int p = (y - view) * cols + x; return hx1 >= 0 && p >= hy0 * cols + hx0 && p <= hy1 * cols + hx1; }
 static void draw_row(int y) {
     cell *r = vrow(y); surf *s = &win.s; int py = y * ch + 4;
     for (int x = 0; x < cols;) {
@@ -88,11 +90,12 @@ static void draw_row(int y) {
             int X = k.x + cw / 2, Y = py + ch / 2, l = 0; if (u == 0x2500 || u == 0x2501) l = 3; else if (u == 0x2502 || u == 0x2503) l = 12; else if (u >= 0x256d) l = (const u8[]){10, 9, 5, 6}[u - 0x256d]; else if (u < 0x251c) l = (const u8[]){10, 9, 6, 5}[(u - 0x250c) / 4]; else if (u < 0x2524) l = 14; else if (u < 0x252c) l = 13; else if (u < 0x2534) l = 11; else if (u < 0x253c) l = 7; else l = 15;
             if (l & 1) fill(s, (rect){k.x, Y, X - k.x + 1, 1}, fg); if (l & 2) fill(s, (rect){X, Y, k.x + cw - X, 1}, fg); if (l & 4) fill(s, (rect){X, py, 1, Y - py + 1}, fg); if (l & 8) fill(s, (rect){X, Y, 1, py + ch - Y}, fg);
         } else if (u > 32) { glyph_draw(s, f_mono, FS, k.x, py + base, fg, u); if (c.at & 1) glyph_draw(s, f_mono, FS, k.x + 1, py + base, (fg & 0xffffff) | 0x90000000, u); }
-        if (c.at & 4) fill(s, (rect){k.x, py + base + 2, k.w, 1}, fg);
+        if (c.at & 4 || hot(x, y)) fill(s, (rect){k.x, py + base + 2, k.w, 1}, fg);
         if (cu && !win.focused) round_frame(s, (rect){k.x, py, cw, ch}, 0, 0xffd8dee9); if (cu && win.focused && curstyle >= 3) fill(s, curstyle >= 5 ? (rect){k.x, py, 2, ch} : (rect){k.x, py + ch - 2, cw, 2}, 0xffd8dee9); x = e;
     }
 }
-static void repaint(void) { int a = rows, b = -1; for (int y = 0; y < rows; y++) if (view || dirty[y]) { draw_row(y); a = MIN(a, y); b = y; if (!view) dirty[y] = false; } if (view) for (int y = 0; y < rows; y++) dirty[y] = false; if (b >= 0) win_damage((rect){0, a * ch + 4, win.s.w, (b - a + 1) * ch}); }
+static void menu_draw(void);
+static void repaint(void) { int a = rows, b = -1; for (int y = 0; y < rows; y++) if (view || dirty[y]) { draw_row(y); a = MIN(a, y); b = y; if (!view) dirty[y] = false; } if (view) for (int y = 0; y < rows; y++) dirty[y] = false; if (b >= 0) { win_damage((rect){0, a * ch + 4, win.s.w, (b - a + 1) * ch}); menu_draw(); } }
 static void all(void) { for (int y = 0; y < rows; y++) dirty[y] = true; }
 static void full(void) { fill(&win.s, (rect){0, 0, win.s.w, win.s.h}, DBG); all(); repaint(); }
 static void layout(void) {
@@ -113,7 +116,9 @@ static void copysel(void) {
 static void word(int x, int y) {                                    // double click: everything up to the next space, across a wrapped line
     if (!ink(x, y)) return; selx0 = selx1 = x; sely0 = sely1 = y; while (selx0 ? ink(selx0 - 1, sely0) : sely0 > -sbn && joined(sely0 - 1) && ink(cols - 1, sely0 - 1)) if (selx0) selx0--; else { selx0 = cols - 1; sely0--; } while (selx1 < cols - 1 ? ink(selx1 + 1, sely1) : joined(sely1) && ink(0, sely1 + 1)) if (selx1 < cols - 1) selx1++; else { selx1 = 0; sely1++; } sel = true; all(); }
 static void dopaste(void) { char *c = clip_get(); if (!c) return; if (paste) reply("\033[200~"); for (char *p = c; *p; p++) if (*p == '\n' && !paste) *p = '\r'; else if (*p == 27) *p = ' '; reply(c); if (paste) reply("\033[201~"); free(c); }
+static void menu_close(void); static int mn;
 static void key(int code, int mods, int c) {
+    if (mn) { menu_close(); if (code == K_ESC) return; }
     if (mods & MOD_SHIFT && (code == K_PGUP || code == K_PGDN)) { view = CLAMP(view + (code == K_PGUP ? rows / 2 : -rows / 2), 0, sbn); all(); return; }
     if (code == 46 && mods & MOD_CTRL && (sel || mods & MOD_SHIFT)) { if (sel) { copysel(); sel = false; all(); } return; }    // as in Windows, plain Ctrl+C copies too while text is selected
     if ((mods & 3) == 3 && code == 47) { dopaste(); return; }
@@ -126,13 +131,37 @@ static void key(int code, int mods, int c) {
     if (mods & MOD_CTRL) { int l = c | 32; if (l >= 'a' && l <= 'z') c = l - 96; else if (c == ' ' || c == '2' || c == '@') { b[0] = 0; write(mt, b, 1); return; } else if (c >= '[' && c <= '_') c -= 64; else if (c == '/' || c == '-') c = 31; else return; }
     int n = 0; if (mods & MOD_ALT) b[n++] = 27; n += utf8_put(b + n, c); write(mt, b, n);
 }
+// --- links: http, https and www addresses in the text, also across wrapped lines. A click opens them in the browser.
+static bool link_at(int x, int y, char *o, int cap) {                // sets hx0..hy1 when there is one
+    hx1 = -1; if (x < 0 || x >= cols || y < -sbn || y >= rows || !ink(x, y)) return false; int a = x, ay = y, b = x, by = y, lim = 12;
+    while (lim) if (a) { if (!ink(a - 1, ay)) break; a--; } else { if (ay <= -sbn || !ink(cols - 1, ay - 1)) break; ay--; a = cols - 1; lim--; }
+    while (lim) if (b < cols - 1) { if (!ink(b + 1, by)) break; b++; } else { if (by + 1 >= rows || !ink(0, by + 1)) break; by++; b = 0; lim--; }
+    int n = 0, len = (by - ay) * cols + b - a + 1, me = (y - ay) * cols + x - a; char *t = malloc((u64)len + 1); if (!t) return false; for (; n < len; n++) { int p = a + n; cell *r = srow(ay + p / cols); t[n] = r[p % cols].ch < 127 && r[p % cols].ch > 32 && !strchr("<>\"`", r[p % cols].ch) ? r[p % cols].ch : ' '; } t[len] = 0;
+    bool ok = false; for (int k = 0; k < len && !ok; k++) { bool www = !strncmp(t + k, "www.", 4); if (!www && strncmp(t + k, "http://", 7) && strncmp(t + k, "https://", 8)) continue; if (k && ((t[k - 1] | 32) >= 'a' && (t[k - 1] | 32) <= 'z')) continue; int e = k, open = 0; for (int q = k; t[q] && t[q] != ' '; q++) { if (t[q] == '(') open++; if (t[q] == ')' && --open < 0) break; e = q + 1; }
+        while (e > k && strchr(".,;:!?'*]}|", t[e - 1])) e--; if (e - k < 10 || me < k || me >= e) { if (me >= e) k = MAX(e - 1, k); continue; } ok = true; snprintf(o, cap, "%s%.*s", www ? "https://" : "", e - k, t + k); int p = a + k, z = a + e - 1; hx0 = p % cols; hy0 = ay + p / cols; hx1 = z % cols; hy1 = ay + z / cols; }
+    free(t); return ok;
+}
+static void visit(const char *u) { char *a[] = {"open", (char *)u, 0}; launch(a); }
+// --- the menu of the right mouse button
+enum { A_COPY, A_PASTE, A_ALL, A_OPEN, A_LINK, A_CLEAR }; static const char *const mlabel[] = {"Copy", "Paste", "Select all", "Open link", "Copy link", "Clear"}, *const mkeys[] = {"Ctrl+Shift+C", "Ctrl+Shift+V", "", "", "", ""}; static int mact[6], mhot = -1; static rect mr; static char murl[2100];
+static void menu_draw(void) { if (!mn) return; surf *s = &win.s; round_rect(s, mr, 8, 0xff2b303a); round_frame(s, mr, 8, 0xff4a5366); for (int i = 0; i < mn; i++) { rect r = {mr.x + 4, mr.y + 4 + i * 30, mr.w - 8, 30}; bool off = mact[i] == A_COPY && !sel; if (i == mhot && !off) round_rect(s, r, 5, C_ACC); text(s, f_sans, 14, r.x + 12, r.y + 20, off ? 0xff6b7382 : C_TEXT, mlabel[mact[i]]); const char *k = mkeys[mact[i]]; if (*k) text(s, f_sans, 12, r.x + r.w - 10 - text_w(f_sans, 12, k, -1), r.y + 20, i == mhot && !off ? 0xffe6e9ef : 0xff8b95a7, k); } win_damage(mr); }
+static void menu_open(int x, int y, bool link) { mn = 0; if (link) { mact[mn++] = A_OPEN; mact[mn++] = A_LINK; } mact[mn++] = A_COPY; mact[mn++] = A_PASTE; mact[mn++] = A_ALL; mact[mn++] = A_CLEAR; mhot = -1; mr = (rect){0, 0, 230, mn * 30 + 8}; mr.x = MAX(MIN(x, win.s.w - mr.w - 2), 0); mr.y = MAX(MIN(y, win.s.h - mr.h - 2), 0); all(); }
+static void menu_close(void) { mn = 0; full(); }
+static void menu_do(int a) {
+    if (a == A_COPY && sel) { copysel(); sel = false; } if (a == A_PASTE) dopaste(); if (a == A_OPEN) visit(murl); if (a == A_LINK) clip_set(murl, strlen(murl)); if (a == A_CLEAR) { sbn = 0; view = 0; reply("\f"); } if (a == A_ALL) { int y = rows - 1; while (y > 0) { bool any = false; for (int x = 0; x < cols; x++) any |= srow(y)[x].ch > 32; if (any) break; y--; } sel = true; selx0 = 0; sely0 = -sbn; selx1 = cols - 1; sely1 = y; } all();
+}
 static void mousef(int x, int y, int btn, int chg, int wh) {
-    int c = CLAMP((x - 4) / cw, 0, cols - 1), r = CLAMP((y - 4) / ch, 0, rows - 1); static int lc, lr, cc = -1, cr; static u64 ct; char b[40];
-    if (mouse && sgrm && !(win.mods & MOD_SHIFT) && !selecting) {   // Shift selects text even in programs that use the mouse
-        int k = -1; bool up = false; if (wh) k = wh > 0 ? 65 : 64; else if (chg) { k = chg == 1 ? 0 : chg == 2 ? 2 : 1; up = !(btn & chg); } else if (mdrag && btn && (c != lc || r != lr)) k = 32 + (btn & 1 ? 0 : btn & 2 ? 2 : 1); lc = c; lr = r; if (k >= 0) { snprintf(b, 40, "\033[<%d;%d;%d%c", k, c + 1, r + 1, up ? 'm' : 'M'); reply(b); } return; }
+    int c = CLAMP((x - 4) / cw, 0, cols - 1), r = CLAMP((y - 4) / ch, 0, rows - 1); static int lc, lr, cc = -1, cr; static u64 ct; static bool two; char b[60]; bool prog = mouse && sgrm && !(win.mods & MOD_SHIFT), down = chg && btn & chg;
+    if (mn) { int h = rect_has(mr, x, y) ? (y - mr.y - 4) / 30 : -1; if (h >= mn) h = -1; if (h != mhot) { mhot = h; menu_draw(); } if (down) { int a = h >= 0 ? mact[h] : -1; if (a == A_COPY && !sel) return; menu_close(); if (a >= 0) menu_do(a); } return; }
+    if (chg == 2) { if (down) menu_open(x, y, link_at(c, r - view, murl, sizeof murl)); return; }
+    if (prog && (wh || win.mods & MOD_ALT)) {                        // Alt hands dragging to the program
+        int k = -1; bool up = false; if (wh) k = wh > 0 ? 65 : 64; else if (chg) { k = chg == 1 ? 0 : 1; up = !down; } else if (mdrag && btn && (c != lc || r != lr)) k = 32 + (btn & 1 ? 0 : 2); lc = c; lr = r; if (k >= 0) { snprintf(b, 40, "\033[<%d;%d;%d%c", k, c + 1, r + 1, up ? 'm' : 'M'); reply(b); } return; }
     if (wh) { if (inalt) { for (int i = 0; i < 3; i++) reply(wh > 0 ? appcur ? "\033OB" : "\033[B" : appcur ? "\033OA" : "\033[A"); } else { int v = CLAMP(view - wh * 3, 0, sbn); if (v != view) { view = v; all(); } } return; }
-    if (chg == 1 && btn & 1) { bool two = c == cc && r - view == cr && now_ns() - ct < 400000000; cc = c; cr = r - view; ct = now_ns(); selecting = !two; sel = false; selx0 = selx1 = c; sely0 = sely1 = r - view; all(); if (two) word(c, r - view); } else if (selecting && btn & 1) { selx1 = c; sely1 = r - view; if (selx1 != selx0 || sely1 != sely0) sel = true; if (sel) all(); } else if (chg == 1) selecting = false;
-    if (chg == 2 && btn & 2 && sel) { copysel(); sel = false; all(); } else if ((chg == 4 && btn & 4) || (chg == 2 && btn & 2)) dopaste();     // right button: copy the selection, or paste
+    if (chg == 1 && down) { two = c == cc && r - view == cr && now_ns() - ct < 400000000; cc = c; cr = r - view; ct = now_ns(); selecting = true; sel = false; selx0 = selx1 = c; sely0 = sely1 = r - view; all(); if (two) word(c, r - view); return; }
+    if (selecting && btn & 1) { if (c == cc && r - view == cr && !sel) return; if (y < 4 && view < sbn) { view++; all(); } else if (y > win.s.h - 4 && view) { view--; all(); } if (two && c == cc && r - view == cr) return; if (c != selx1 || r - view != sely1) { selx1 = c; sely1 = r - view; sel = true; all(); } return; }
+    if (chg == 1) { selecting = false; if (sel) return; if (link_at(c, r - view, murl, sizeof murl)) visit(murl); else if (prog) { snprintf(b, sizeof b, "\033[<0;%d;%dM\033[<0;%d;%dm", c + 1, r + 1, c + 1, r + 1); reply(b); } return; }      // a plain click: a link opens, anything else goes to a program that uses the mouse
+    if (chg == 4) { if (down) dopaste(); return; }
+    if (!btn) { static char u[2100]; int o0 = hy0 * cols + hx0, o1 = hx1 < 0 ? -1 : hy1 * cols + hx1; link_at(c, r - view, u, sizeof u); if (o1 != (hx1 < 0 ? -1 : hy1 * cols + hx1) || (hx1 >= 0 && o0 != hy0 * cols + hx0)) all(); }     // underlines the link under the mouse
 }
 static void onfocus(bool f) { (void)f; dirty[cy] = true; }
 int main(int argc, char **argv) {
