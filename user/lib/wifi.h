@@ -2,7 +2,7 @@
 #pragma once
 #pragma clang diagnostic ignored "-Wunused-function"     // not every program needs all of it
 #include "u.h"
-#define WIFI_SAVED "/root/.config/wifi"
+#define WIFI_SAVED "/root/.wifi"               // not in /root/.config: web pages in Firefox may read that folder
 struct wifi_net { int dbm, ch; bool ok, saved; char sec[8], name[33]; };
 struct wifi { bool there; char state[12], name[33], problem[80]; int n; struct wifi_net net[64]; };
 static int wifi_num(const char *p) { int v = 0; while (*p >= '0' && *p <= '9') v = v * 10 + *p++ - '0'; return v; }
@@ -20,7 +20,7 @@ static bool wifi_saved(const char *name, char *pass, int cap) {      // pass may
     char *t = read_file(WIFI_SAVED, 0); int n = strlen(name); bool got = false; for (char *l = t; l && *l && !got;) { char *e = strchr(l, '\n'); if (e) *e = 0; if (!strncmp(l, name, n) && l[n] == '\t') { got = true; if (pass) strlcpy(pass, l + n + 1, cap); } if (!e) break; l = e + 1; } free(t); return got;
 }
 static void wifi_save(const char *name, const char *pass) {          // pass 0: forget the network
-    char *t = read_file(WIFI_SAVED, 0); mkdir("/root/.config", 0755); int f = open(WIFI_SAVED ".new", O_WRONLY | O_CREAT | O_TRUNC, 0600), n = strlen(name); if (f < 0) { free(t); return; }
+    char *t = read_file(WIFI_SAVED, 0); int f = open(WIFI_SAVED ".new", O_WRONLY | O_CREAT | O_TRUNC, 0600), n = strlen(name); if (f < 0) { free(t); return; }
     for (char *l = t; l && *l;) { char *e = strchr(l, '\n'); if (e) *e = 0; if (strncmp(l, name, n) || l[n] != '\t') dprintf(f, "%s\n", l); if (!e) break; l = e + 1; } if (pass) dprintf(f, "%s\t%s\n", name, pass); SC(74, f, 0, 0, 0, 0, 0); close(f); rename(WIFI_SAVED ".new", WIFI_SAVED); free(t);
 }
 static bool wifi_join(const char *name, const char *pass) { char b[128]; snprintf(b, sizeof b, "join\n%s\n%s\n", name, pass); bool ok = wifi_ask(b); memset(b, 0, sizeof b); return ok; }
