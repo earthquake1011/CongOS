@@ -123,9 +123,15 @@ void lapic_enable(void) {
     lapic[0x3e0 / 4] = 3; lapic[0x320 / 4] = 32;
     this_cpu()->lapic = lapic[0x20 / 4] >> 24;
 }
+// Before memory is set up: enough to report a fault, which would otherwise restart the computer without a word.
+static const u64 init[6] = {0, 0x00af9b000000ffff, 0x00cf93000000ffff, 0, 0x00cff3000000ffff, 0x00affb000000ffff}; // k-code k-data - u-data u-code
+void traps_early(void) {
+    for (int i = 0; i < 256; i++) { u64 a = (u64)isr_stubs + i * 16; idt[i].lo = a; idt[i].mid = a >> 16; idt[i].hi = a >> 32; idt[i].sel = 8; idt[i].attr = 0x8e; }
+    struct cpu *c = &cpus[0]; memcpy(c->gdt, init, sizeof init); c->self = c; c->locked = true; struct __attribute__((packed)) { u16 l; u64 b; } gp = {sizeof init - 1, (u64)c->gdt}, ip = {sizeof idt - 1, (u64)idt};
+    __asm__ volatile("lgdt %0; pushq $8; lea 1f(%%rip),%%rax; pushq %%rax; lretq; 1: mov %w1,%%ds; mov %w1,%%es; mov %w1,%%ss; xor %%eax,%%eax; mov %%ax,%%fs; mov %%ax,%%gs; lidt %2" :: "m"(gp), "r"(0x10), "m"(ip) : "rax", "memory"); wrmsr(0xc0000101, (u64)c); wrmsr(0xc0000102, 0);
+}
 // Load this CPU's descriptor tables and point %gs at its per-CPU block.
 void cpu_setup(struct cpu *c) {
-    static const u64 init[6] = {0, 0x00af9b000000ffff, 0x00cf93000000ffff, 0, 0x00cff3000000ffff, 0x00affb000000ffff}; // k-code k-data - u-data u-code
     memcpy(c->gdt, init, sizeof init);
     u64 t = (u64)&c->tss; c->self = c; c->id = c - cpus; c->armed = ~0ull; c->tss.iomap = sizeof c->tss;
     for (int i = 0; i < 2; i++) c->tss.ist[i] = (u64)page_alloc(1) + 8192;
@@ -136,12 +142,7 @@ void cpu_setup(struct cpu *c) {
     wrmsr(0xc0000101, (u64)c); wrmsr(0xc0000102, 0); c->cr3 = read_cr3();
 }
 void intr_init(void) {
-    for (int i = 0; i < 256; i++) {
-        u64 a = (u64)isr_stubs + i * 16;
-        idt[i].lo = a; idt[i].mid = a >> 16; idt[i].hi = a >> 32; idt[i].sel = 8;
-        idt[i].attr = 0x8e; idt[i].ist = i == 8 ? 1 : i == 2 ? 2 : 0;
-    }
-    cpu_setup(&cpus[0]); cpus[0].online = true; cpus[0].locked = true; bkl = 1;
+    cpu_setup(&cpus[0]); idt[8].ist = 1; idt[2].ist = 2; cpus[0].online = true; cpus[0].locked = true; bkl = 1;
     outb(0x21, 0xff); outb(0xa1, 0xff);                   // mask the legacy PIC
     lapic_enable();
 }

@@ -26,9 +26,9 @@ s64 sys_handover(int kfd, int ifd) {                                 // returns 
     if (!keep(map, &used, cap, b->mmap_desc, V2P(img), 1ull << SPAN) || !keep(map, &used, cap, b->mmap_desc, V2P(work), 32) || !keep(map, &used, cap, b->mmap_desc, rd, 1ull << ro)) goto out; b->mmap_size = used;
     u64 *top = (u64 *)(work + PAGE), *mid = (u64 *)(work + 2 * PAGE), *low = (u64 *)(work + 3 * PAGE); top[256] = top[0] = ((u64 *)P2V(kernel_cr3))[256]; top[KERNEL_VMA >> 39 & 511] = V2P(mid) | 3; mid[KERNEL_VMA >> 30 & 511] = V2P(low) | 3; for (u64 a = 0; a < span; a += 0x200000) low[a >> 21] = (V2P(img) + a) | 0x83;
     static const u8 jump[] = { 0x0f, 0x22, 0xd9, 0xff, 0xe0 }; memcpy(work + 4 * PAGE, jump, sizeof jump);                               // mov %rcx, %cr3; jmp *%rax: runs from the direct map, which both kernels share
-    cur->pin = 0; while (this_cpu()->id) sleep_ns(1000000); void devices_stop(void); devices_stop(); kprintf("handover: %lu KiB kernel, %lu KiB system\n", kn >> 10, rn >> 10);
+    cur->pin = 0; while (this_cpu()->id) sleep_ns(1000000); con_start(); void devices_stop(void); devices_stop(); kprintf("handover: %lu KiB kernel, %lu KiB system\n", kn >> 10, rn >> 10);
     __asm__ volatile("cli"); for (int i = 0; i < npci; i++) if (pcis[i].cls != 6) pci_w16(&pcis[i], 4, (pci_r16(&pcis[i], 4) & ~4) | 0x400);      // no device may write to memory or interrupt from here on
-    for (u32 i = 1; i < ncpu; i++) if (cpus[i].online) lapic_ipi(cpus[i].lapic, 0x4500); udelay(20000); wrmsr(0x6e0, 0);             // the other processors wait to be started again
+    for (u32 i = 1; i < ncpu; i++) if (cpus[i].online) lapic_ipi(cpus[i].lapic, 0x4500); udelay(20000); wrmsr(0x6e0, 0); kprintf("handover: devices and processors stopped, jumping to %lx\n", h->entry);             // the other processors wait to be started again
     __asm__ volatile("jmp *%%rdx" :: "d"(work + 4 * PAGE), "a"(h->entry), "c"(V2P(top)), "D"(b)); __builtin_unreachable();
 out: if (ki) page_free(P2V(ki), ko); if (rd) page_free(P2V(rd), ro); if (img) page_free(img, SPAN); if (work) page_free(work, 5); return e;
 }

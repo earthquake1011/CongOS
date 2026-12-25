@@ -36,17 +36,20 @@ static void selftest(void) {
     if (hits != ncpu) panic("only %u CPUs ran a thread", hits);
     kprintf("test: kernel ok\n");
 }
+// Every step is announced before it runs, so that the last line of a start that hangs names the culprit.
+#define STEP(x) do { kprintf("start: %lu ms %s\n", tsc_khz ? now_ns() / 1000000 : 0, #x); x; } while (0)
 static void start(void *a) {
     (void)a; struct node *t = path_lookup(root, "/etc/selftest", true); if (!IS_ERR(t)) { node_put(t); selftest(); }
-    fs_init(); clock_local(); i2c_init(); kprintf("boot: %lu ms\n", now_ns() / 1000000); proc_spawn_init("/bin/init");
+    STEP(fs_init()); clock_local(); STEP(i2c_init()); kprintf("boot: %lu ms\n", now_ns() / 1000000); proc_spawn_init("/bin/init");
 }
 void kmain(struct bootinfo *bi) {
     outb(0x3f9, 0); outb(0x3fb, 0x80); outb(0x3f8, 1); outb(0x3f9, 0); outb(0x3fb, 3); outb(0x3fa, 0xc7);
     if (bi->magic != BOOT_MAGIC) panic("bad boot info");
     { u32 r[4]; cpuid(1, 0, r); in_vm = r[2] >> 31; }
+    traps_early(); handover_init(bi); if (bi->fb_phys && bi->fb_phys + bi->fb_size <= bi->map_top) { con_fb = P2V(bi->fb_phys); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; if (generation) con_start(); }     // through the direct map for now
     kprintf("CongOS kernel\n");
-    handover_init(bi); mm_init(bi); intr_init(); sched_init_cpu(); acpi_init(bi->rsdp); time_init(); proc_cpu_init(); smp_init();
-    vfs_init(P2V(bi->initrd), bi->initrd_size); pty_init(); event_init(); fb_init(bi); if (bi->fb_phys) { con_fb = mmio_map(bi->fb_phys, (u64)bi->fb_pitch * bi->fb_h * 4, true); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; } input_init(); pci_init(); usb_init(); net_init(); e1000_init(); virtio_init(); hostclip_init(); nvme_init(); wifi_init(); hda_init(); tree_init(); procfs_init(); guard_init();
+    STEP(mm_init(bi)); STEP(intr_init()); STEP(sched_init_cpu()); STEP(acpi_init(bi->rsdp)); STEP(time_init()); STEP(proc_cpu_init()); STEP(smp_init()); { u32 on = 0; for (u32 i = 0; i < ncpu; i++) on += cpus[i].online; kprintf("smp: %u of %u processors run\n", on, ncpu); }
+    STEP(vfs_init(P2V(bi->initrd), bi->initrd_size)); pty_init(); event_init(); fb_init(bi); if (bi->fb_phys) { con_fb = mmio_map(bi->fb_phys, (u64)bi->fb_pitch * bi->fb_h * 4, true); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; } STEP(input_init()); STEP(pci_init()); STEP(usb_init()); STEP(net_init()); STEP(e1000_init()); STEP(virtio_init()); STEP(hostclip_init()); STEP(nvme_init()); STEP(wifi_init()); STEP(hda_init()); STEP(tree_init()); STEP(procfs_init()); STEP(guard_init());
     kprintf("mem: %lu MiB total, %lu MiB free; tsc %lu MHz; wall %lu\n", mem_total >> 20, mem_free >> 20, tsc_khz / 1000, wall_ns() / 1000000000);
     kprintf("fb: %ux%u pitch %u at %lx; initrd %lu KiB\n", bi->fb_w, bi->fb_h, bi->fb_pitch, (u64)bi->fb_phys, (u64)bi->initrd_size >> 10);
     thread_ready(thread_new("start", start, 0));

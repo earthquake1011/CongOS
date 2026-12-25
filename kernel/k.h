@@ -27,6 +27,7 @@ void kprintf(const char *, ...) __attribute__((format(printf, 1, 2)));
 _Noreturn void panic(const char *, ...) __attribute__((format(printf, 1, 2)));
 extern char klog[]; extern u32 klog_len;
 extern u32 *con_fb, con_w, con_h, con_pitch; void con_show(const char *title);      // error screen
+extern bool con_live; void con_start(void);                          // the log on the screen while it grows
 extern bool in_vm;
 
 // x86 helpers
@@ -119,7 +120,7 @@ static inline void breathe(void) { if (urgent_waiting || this_cpu()->need_resche
 void sched_due(void);
 void tlb_shootdown(u64 cr3);
 void lapic_ipi(u32 lapic, u32 icr); void smp_init(void);
-void cpu_setup(struct cpu *); void lapic_enable(void);
+void cpu_setup(struct cpu *); void lapic_enable(void); void traps_early(void);
 void sched_init(void);
 struct thread *thread_new(const char *name, void (*fn)(void *), void *arg);
 void thread_ready(struct thread *);

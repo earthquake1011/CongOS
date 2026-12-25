@@ -3,7 +3,7 @@ u64 tsc_khz; static u64 tsc0, wall0;
 static u64 mult;                                          // ns = ticks * mult >> 32
 u64 now_ns(void) { return (unsigned __int128)(rdtsc() - tsc0) * mult >> 32; }
 u64 wall_ns(void) { return wall0 + now_ns(); }
-void udelay(u64 us) { u64 e = rdtsc() + us * tsc_khz / 1000; while (rdtsc() < e) __asm__ volatile("pause"); }
+void udelay(u64 us) { u64 e = rdtsc() + us * (tsc_khz ? tsc_khz : 4000000) / 1000; while (rdtsc() < e) __asm__ volatile("pause"); }
 static u8 cmos(u8 r) { outb(0x70, r | 0x80); return inb(0x71); }
 static u64 rtc_read(void) {
     static const u8 regs[6] = {0, 2, 4, 7, 8, 9}; u8 a[6], b[6];

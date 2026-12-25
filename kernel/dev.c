@@ -1,7 +1,7 @@
 // Display, PS/2 keyboard and mouse, power control.
 #include "os.h"
 static struct bootinfo fb;
-static u64 fb_mmap(struct file *f, u64 off, u64 len, u64 *attr) { if (off + len > ALIGN_UP((u64)fb.fb_pitch * fb.fb_h * 4, PAGE)) return 0; *attr = 1 << 7; return fb.fb_phys + off; }   // write combining
+static u64 fb_mmap(struct file *f, u64 off, u64 len, u64 *attr) { if (off + len > ALIGN_UP((u64)fb.fb_pitch * fb.fb_h * 4, PAGE)) return 0; *attr = 1 << 7; con_live = false; return fb.fb_phys + off; }   // write combining
 static s64 fb_ioctl(struct file *f, u32 c, u64 a) { if (c != 0x4600) return -ENOTTY; if (!user_ok((void *)a, 16, true)) return -EFAULT; u32 *o = (void *)a; o[0] = fb.fb_w; o[1] = fb.fb_h; o[2] = fb.fb_pitch; o[3] = fb.fb_bgr; return 0; }
 static const struct fops fb_ops = {.mmap = fb_mmap, .ioctl = fb_ioctl};
 void fb_init(struct bootinfo *b) { fb = *b; if (fb.fb_phys) dev_add("fb0", &fb_ops, 0)->rdev = 29 << 8; }
@@ -82,7 +82,7 @@ void power_off(void) {
 void power_reset(void) { __asm__ volatile("cli"); u8 *f = acpi_find("FACP"); if (f && *(u32 *)(f + 4) >= 129 && f[116] == 1) { outb(*(u64 *)(f + 120), f[128]); udelay(100000); } outb(0xcf9, 6); udelay(100000); ps2_cmd(0xfe); for (;;) __asm__ volatile("hlt"); }
 // The order matters: files first, then what makes noise or radio waves, then what was written meanwhile, and the drive last.
 void nvme_stop(void); void wifi_stop(void); void hda_stop(void);
-void devices_stop(void) { fs_sync(); hda_stop(); wifi_stop(); fs_sync(); nvme_stop(); }
+void devices_stop(void) { kprintf("stop: files\n"); fs_sync(); kprintf("stop: sound\n"); hda_stop(); kprintf("stop: wifi\n"); wifi_stop(); fs_sync(); kprintf("stop: drive\n"); nvme_stop(); }
 // Sleep: programs are held, everything is saved, the processors idle until a key or button is pressed. The desktop shows a black screen.
 // Firmware-assisted sleep (s2idle with the display switched off) needs the graphics driver and is not done yet.
 bool asleep;
