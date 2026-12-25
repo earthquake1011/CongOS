@@ -232,7 +232,7 @@ static void motion(void) {
         cl *c = drag; if (!dragmode) { if (c->max) { c->max = false; rect r = c->old; r.x = mx - r.w / 2; r.y = my + 16; ox = mx - r.x; oy = my - r.y; place(c, r); } place(c, (rect){mx - ox, CLAMP(my - oy, TITLE_H, H - PANEL_H), c->r.w, c->r.h}); }
         else { rect r = dr0; int dx = mx - ox, dy = my - oy; if (dragmode & 1) { dx = MIN(dx, r.w - 200); r.x += dx; r.w -= dx; } if (dragmode & 2) r.w = MAX(r.w + dx, 200); if (dragmode & 4) { dy = MIN(dy, r.h - 100); r.y += dy; r.h -= dy; } if (dragmode & 8) r.h = MAX(r.h + dy, 100); place(c, r); } return;
     }
-    int e = 0; cl *c = grab ? grab : (sopen && rect_has(sr(), mx, my)) || rect_has(panel(), mx, my) ? 0 : at(mx, my, &e); if (c && (grab || (!e && my >= c->r.y))) send(c, (msg){.type = M_MOUSE, .a = mx - c->r.x, .b = my - c->r.y, .c = btn});
+    int e = 0; cl *c = grab ? grab : (sopen && rect_has(sr(), mx, my)) || rect_has(panel(), mx, my) ? 0 : at(mx, my, &e); if (c && (grab || (!e && my >= c->r.y))) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn});
     static rect hov; rect h = {0, 0, 0, 0}; if (menu && rect_has(menur(), mx, my)) h = menur(); else if (ctx && rect_has(ctxr(), mx, my)) h = ctxr(); else if (warn.pid && rect_has(wr(), mx, my)) h = wr(); else if (sopen && rect_has(sr(), mx, my)) h = sr(); else if (rect_has(panel(), mx, my)) h = panel(); else if (c && my < c->r.y) { rect f = frame(c); h = (rect){f.x + f.w - 132, f.y, 132, TITLE_H}; } else if (!c) for (int i = 0; i < nic; i++) if (rect_has(icr(i), mx, my)) h = icr(i); damage(hov); damage(h); hov = h;
 }
 static void release(int b) { if (drag && !dragmode && !b) { cl *c = drag; int hw = W / 2, hh = H - PANEL_H - TITLE_H; if (my <= 2) maximize(c); else if (mx <= 2 || mx >= W - 3) { c->old = c->r; place(c, (rect){mx <= 2 ? 1 : hw + 1, TITLE_H, hw - 2, hh}); } } if (!b) drag = 0; }
@@ -272,10 +272,10 @@ static void input(void) {
     for (int i = 0; i < n / (s64)sizeof *e; i++) {
         if (e[i].type == 2 && e[i].code < 2) { int v = e[i].val, a = v < 0 ? -v : v; if (a > 6) v += v / 2; if (e[i].code) my = CLAMP(my + v, 0, H - 1); else mx = CLAMP(mx + v, 0, W - 1); moved = true; }
         else if (e[i].type == 3 && e[i].code < 2) { if (e[i].code) my = CLAMP(e[i].val * H >> 15, 0, H - 1); else mx = CLAMP(e[i].val * W >> 15, 0, W - 1); moved = true; }
-        else if (e[i].type == 2 && e[i].code == 8) { if (vol >= 0 && (rect_has(volr(), mx, my) || (vopen && rect_has(volp(), mx, my)))) { vol_set(vol + e[i].val * 4, false); continue; } if (sopen && rect_has(sr(), mx, my)) { stop_ = CLAMP(stop_ + e[i].val * 2, 0, MAX(nrs - srows(), 0)); damage(pad(sr())); continue; } int ed; cl *c = at(mx, my, &ed); if (c && my >= c->r.y) send(c, (msg){.type = M_MOUSE, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .d = e[i].val}); }
+        else if (e[i].type == 2 && e[i].code == 8) { if (vol >= 0 && (rect_has(volr(), mx, my) || (vopen && rect_has(volp(), mx, my)))) { vol_set(vol + e[i].val * 4, false); continue; } if (sopen && rect_has(sr(), mx, my)) { stop_ = CLAMP(stop_ + e[i].val * 2, 0, MAX(nrs - srows(), 0)); damage(pad(sr())); continue; } int ed; cl *c = at(mx, my, &ed); if (c && my >= c->r.y) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .d = e[i].val}); }
         else if (e[i].type == 1 && e[i].code >= 0x110 && e[i].code < 0x113) {
             if (moved) { motion(); moved = false; } int b = e[i].code - 0x110; if (e[i].val) btn |= 1 << b; else btn &= ~(1 << b); nraw = nshown = 0;
-            if (e[i].val) press(b); cl *c = grab; if (c) send(c, (msg){.type = M_MOUSE, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .e = 1 << b}); if (!e[i].val) release(b); if (!btn) grab = 0;
+            if (e[i].val) press(b); cl *c = grab; if (c) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .e = 1 << b}); if (!e[i].val) release(b); if (!btn) grab = 0;
         } else if (e[i].type == 1) key(e[i].code, e[i].val);
     }
     if (moved) motion();

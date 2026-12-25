@@ -4,7 +4,7 @@
 #define N 256u
 struct vd { u64 a; u32 len; u16 fl, next; }; struct vq { struct vd *d; volatile u16 *av; volatile u16 *us; u16 last, idx; volatile u16 *notify; u8 *buf[N]; };
 struct vn { struct netif n; volatile u8 *com, *dev, *ntf; u32 mult; struct vq rx, tx; struct thread *th; volatile bool ev; };
-static volatile u8 *cap(struct pci *p, int type, u32 *mult) { for (int o = pci_r32(p, 0x34) & 0xfc, i = 0; o && i < 48; i++) { u32 v = pci_r32(p, o); if ((v & 255) == 9 && v >> 24 == (u32)type) { int b = pci_r32(p, o + 4) & 255; u32 off = pci_r32(p, o + 8), len = pci_r32(p, o + 12); if (mult) *mult = pci_r32(p, o + 16); return mmio_map(pci_bar(p, b, 0) + off, len, false); } o = v >> 8 & 0xfc; } return 0; }
+volatile u8 *virtio_cap(struct pci *p, int type, u32 *mult) { for (int o = pci_r32(p, 0x34) & 0xfc, i = 0; o && i < 48; i++) { u32 v = pci_r32(p, o); if ((v & 255) == 9 && v >> 24 == (u32)type) { int b = pci_r32(p, o + 4) & 255; u32 off = pci_r32(p, o + 8), len = pci_r32(p, o + 12); if (mult) *mult = pci_r32(p, o + 16); return mmio_map(pci_bar(p, b, 0) + off, len, false); } o = v >> 8 & 0xfc; } return 0; }
 static void queue(struct vn *v, struct vq *q, int i, bool rx) {
     *(volatile u16 *)(v->com + 22) = i; *(volatile u16 *)(v->com + 24) = N; q->d = page_alloc_dma32(0); u8 *a = page_alloc_dma32(0), *u = page_alloc_dma32(0); q->av = (void *)a; q->us = (void *)u;
     for (u32 k = 0; k < N; k++) { if (!(k & 1)) q->buf[k] = page_alloc_dma32(0); else q->buf[k] = q->buf[k - 1] + 2048; q->d[k].a = V2P(q->buf[k]); q->d[k].len = 2048; q->d[k].fl = rx ? 2 : 0; if (rx) q->av[2 + k] = k; } if (rx) { q->av[1] = N; q->idx = N; } else q->av[0] = 1;      // no transmit interrupts
@@ -22,7 +22,7 @@ static void worker(void *a) {
     }
 }
 static void start(struct pci *p) {
-    pci_enable(p); struct vn *v = kzalloc(sizeof *v); v->com = cap(p, 1, 0); v->ntf = cap(p, 2, &v->mult); v->dev = cap(p, 4, 0); if (!v->com || !v->ntf || !v->dev) return;
+    pci_enable(p); struct vn *v = kzalloc(sizeof *v); v->com = virtio_cap(p, 1, 0); v->ntf = virtio_cap(p, 2, &v->mult); v->dev = virtio_cap(p, 4, 0); if (!v->com || !v->ntf || !v->dev) return;
     volatile u8 *c = v->com; c[20] = 0; while (c[20]) udelay(10); c[20] = 1; c[20] = 3; *(volatile u32 *)(c + 8) = 0; *(volatile u32 *)(c + 12) = 1 << 5; *(volatile u32 *)(c + 8) = 1; *(volatile u32 *)(c + 12) = 1; c[20] = 11; if (!(c[20] & 8)) { kprintf("virtio-net: features refused\n"); return; }
     for (int i = 0; i < 6; i++) v->n.mac[i] = v->dev[i]; strlcpy(v->n.name, "eth0", 8); v->n.send = send; v->n.priv = v; v->th = thread_new("eth0", worker, v); if (!pci_irq(p, irq, v, true)) { kprintf("virtio-net: no MSI-X\n"); return; }
     queue(v, &v->rx, 0, true); queue(v, &v->tx, 1, false); c[20] = 15; *v->rx.notify = 0; net_register(&v->n); thread_ready(v->th); kprintf("eth0: virtio\n");

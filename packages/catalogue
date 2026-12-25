@@ -1,4 +1,4 @@
-serial 1798204637
+serial 1798209909
 
 name claude
 version latest
@@ -15,14 +15,14 @@ version latest
 about Web browser
 needs desktop-support
 kind alpine
-packages firefox font-noto mailcap
+packages firefox font-noto mailcap alsa-plugins
 
 name desktop-support
-version 2
-about Keyboard layout and helpers for programs with windows
+version 3
+about Keyboard layout, sound and helpers for programs with windows
 kind tar
 url https://raw.githubusercontent.com/earthquake1011/CongOS/main/packages/files/desktop-support.tar.gz
-sha256 b278608e15fcf7b7ccf7edb27e590f0f983eb85165974aed5766276522120d76
+sha256 4798ae6826c3fab43dbd675cc2d0e38893267b10522039547f457f18af654a35
 
 name bash
 version 5.2.26-r0

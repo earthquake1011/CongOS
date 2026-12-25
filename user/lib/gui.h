@@ -2,11 +2,11 @@
 #include "gfx.h"
 // Window protocol: fixed-size messages over /run/desk; pixels live in a memfd shared with the desktop.
 enum { M_WIN = 1, M_DAMAGE, M_TITLE, M_WALLPAPER, M_POWER, M_PLAIN, M_KEY = 10, M_MOUSE, M_RESIZE, M_CLOSE, M_FOCUS };
-typedef struct { u32 type; s32 a, b, c, d, e; char s[232]; } msg;
+typedef struct { u32 type; s32 a, b, c, d, e; char s[232]; } msg;           // M_MOUSE: s[0] = modifier keys
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
 enum { K_ESC = 1, K_BS = 14, K_TAB = 15, K_ENTER = 28, K_SPACE = 57, K_F1 = 59, K_F4 = 62, K_F5 = 63, K_KPENTER = 96, K_HOME = 102, K_UP, K_PGUP, K_LEFT, K_RIGHT, K_END, K_DOWN, K_PGDN, K_INS, K_DEL };
 typedef struct {
-    int fd; surf s; rect dirty; bool focused; void *map; u64 maplen; char title[64]; const char *icon;
+    int fd; surf s; rect dirty; bool focused; int mods; void *map; u64 maplen; char title[64]; const char *icon;
     void (*key)(int code, int mods, int ch); void (*mouse)(int x, int y, int buttons, int changed, int wheel); void (*resized)(void); void (*closed)(void); void (*draw)(void); void (*focus)(bool);
 } window;
 extern window win;
