@@ -1,0 +1,13 @@
+// play FILE.wav: plays uncompressed sound. play -tone HERTZ [SECONDS]: a test tone. volume: play -volume [0-100 | mute | unmute]
+#include "../lib/u.h"
+static u32 le(const u8 *p, int n) { u32 v = 0; while (n--) v = v << 8 | p[n]; return v; }
+static int dsp(u32 rate, u32 ch, u32 fmt) { int f = open("/dev/dsp", O_WRONLY, 0); if (f < 0) { dprintf(2, "play: no sound output\n"); exit(1); } ioctl(f, 0xc0045005, &fmt); ioctl(f, 0xc0045006, &ch); ioctl(f, 0xc0045002, &rate); return f; }
+static bool all(int f, const void *b, u64 n) { const char *p = b; while (n) { s64 r = write(f, p, n); if (r <= 0) return false; p += r; n -= r; } return true; }
+int main(int c, char **v) {
+    if (c > 1 && !strcmp(v[1], "-volume")) { int f = open("/dev/volume", O_RDWR, 0); char b[80]; if (f < 0) { dprintf(2, "play: no sound output\n"); return 1; } if (c > 2) { snprintf(b, 40, !strcmp(v[2], "mute") ? "muted 1" : !strcmp(v[2], "unmute") ? "muted 0" : "volume %s", v[2]); return write(f, b, strlen(b)) < 0; } s64 n = read(f, b, 80); if (n > 0) write(1, b, n); return 0; }
+    if (c > 2 && !strcmp(v[1], "-tone")) { u32 hz = strtol(v[2], 0, 10), s = c > 3 ? strtol(v[3], 0, 10) : 1; if (!hz || hz > 20000 || s > 60) return 2; int f = dsp(48000, 2, 0x10); static s16 b[960]; double x = 1, y = 0, w = 6.283185307179586 * hz / 48000, cs = 1 - w * w / 2 + w * w * w * w / 24 - w * w * w * w * w * w / 720, sn = w - w * w * w / 6 + w * w * w * w * w / 120 - w * w * w * w * w * w * w / 5040;
+        for (u32 k = 0, n = s * 100; k < n; k++) { for (int i = 0; i < 480; i++) { double t = x * cs - y * sn; y = x * sn + y * cs; x = t; u32 at = k * 480 + i, end = n * 480, fade = MIN(MIN(at, end - at), 480); b[i * 2] = b[i * 2 + 1] = (s16)(y * 16000 * fade / 480); } if (!all(f, b, sizeof b)) return 1; } close(f); return 0; }
+    if (c != 2) { dprintf(2, "usage: play FILE.wav | -tone HERTZ [SECONDS] | -volume [0-100 | mute | unmute]\n"); return 2; }
+    u64 n; u8 *d = (u8 *)read_file(v[1], &n); if (!d || n < 44 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) { dprintf(2, "play: %s is not a WAV file\n", v[1]); return 1; } u32 fmt = 0, ch = 0, rate = 0, bits = 0;
+    for (u64 at = 12; at + 8 <= n;) { u64 l = MIN((u64)le(d + at + 4, 4), n - at - 8); u8 *p = d + at + 8; if (!memcmp(d + at, "fmt ", 4) && l >= 16) { fmt = le(p, 2); ch = le(p + 2, 2); rate = le(p + 4, 4); bits = le(p + 14, 2); } if (!memcmp(d + at, "data", 4)) { if ((fmt != 1 && fmt != 0xfffe) || (bits != 8 && bits != 16 && bits != 32) || !ch || ch > 8) { dprintf(2, "play: this kind of WAV file is not supported\n"); return 1; } int f = dsp(rate, ch, bits == 8 ? 8 : bits == 16 ? 0x10 : 0x1000); return !all(f, p, l) || close(f); } at += 8 + l + (l & 1); } return 1;
+}
