@@ -1,4 +1,4 @@
-#include "k.h"
+#include "os.h"
 u64 tsc_khz; static u64 tsc0, wall0;
 static u64 mult;                                          // ns = ticks * mult >> 32
 u64 now_ns(void) { return (unsigned __int128)(rdtsc() - tsc0) * mult >> 32; }
@@ -34,4 +34,9 @@ void time_init(void) {
     if (best == ~0ull) panic("PIT is not counting");
     tsc_khz = best / 10; mult = (1000000ull << 32) / tsc_khz; tsc0 = rdtsc();
     wall0 = rtc_read(); lapic_calibrate();
+}
+
+void clock_local(void) {                                            // real computers shared with Windows keep local time in the clock chip; virtual machines keep UTC
+    if (in_vm) return;
+    struct node *n = path_lookup(root, "/etc/timezone", true); char b[8] = {0}; if (IS_ERR(n)) return; node_read(n, b, 7, 0); node_put(n); s64 h = 0; bool neg = b[0] == '-'; for (char *p = b + neg; *p >= '0' && *p <= '9'; p++) h = h * 10 + *p - '0'; wall0 -= (neg ? -h : h) * 3600 * 1000000000ll;
 }

@@ -29,7 +29,12 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
     tools/fsck.py IMAGE -l           # independent CongFS checker
     tools/cryptotest.py              # compares the cryptography with OpenSSL
     tools/tlstest.py                 # broken and forged certificates, altered traffic
+    tools/uilat.sh                   # delays of the desktop while programs attack it
     tools/mockapi.py PORT            # scripted API for testing Claude Code offline
+
+## On a laptop
+
+`tools/install-laptop.sh --dry-run` shows what an installation next to an existing Linux would do; with `sudo` and no option it does it, and `--remove` undoes it. It creates one file for CongOS, signs the kernel for Secure Boot and adds a GRUB entry. No partition is changed. **Not yet tried on real hardware; back up your data first.**
 
 ## Layout
 

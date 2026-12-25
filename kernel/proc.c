@@ -326,10 +326,12 @@ s64 sig_return(struct regs *r) {
     }
     return r->rax;
 }
+extern bool asleep;
 void user_return(struct regs *r) {
     struct thread *t = cur; struct proc *p = t->proc;
     if (this_cpu()->need_resched) schedule();
-    while (sig_pending() || p->stopped) {
+    while (sig_pending() || p->stopped || (asleep && p->cls)) {
+        if (asleep && p->cls && !(p->sigpend & BIT(SIGKILL))) { t->held = true; wait_on(0, 0); t->held = false; if (asleep) continue; if (!sig_pending() && !p->stopped) break; }
         u64 set = (t->sigpend | p->sigpend) & ~(t->sigmask & ~(BIT(SIGKILL) | BIT(SIGSTOP)));
         if (!set) { if (p->stopped) { wait_on(0, 0); continue; } break; }
         int s = set & BIT(SIGKILL) ? SIGKILL : __builtin_ctzll(set) + 1; t->sigpend &= ~BIT(s); p->sigpend &= ~BIT(s);

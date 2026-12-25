@@ -61,7 +61,8 @@ static inline int setpgid(int p, int g) { return SC(109, p, g, 0, 0, 0, 0); }
 static inline int setsid(void) { return SC(112, 0, 0, 0, 0, 0, 0); }
 static inline s64 getdents(int f, void *b, u64 n) { return SC(217, f, b, n, 0, 0, 0); }
 static inline int memfd(const char *n) { return SC(319, n, 1, 0, 0, 0, 0); }
-u64 now_ns(void); u64 wall_s(void); void sleep_ms(u64 ms);
+u64 now_ns(void); u64 wall_s(void); s64 tz(void);                  // seconds east of UTC, from /etc/timezone
+ void sleep_ms(u64 ms);
 int sigaction(int s, void (*fn)(int), int restart);
 extern char **environ; char *getenv(const char *); void setenv(const char *, const char *); void unsetenv(const char *);
 int execvp(const char *file, char **argv);

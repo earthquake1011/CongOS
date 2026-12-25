@@ -10,10 +10,12 @@ void fb_init(struct bootinfo *b) { fb = *b; if (fb.fb_phys) dev_add("fb0", &fb_o
 struct iev { u64 sec, usec; u16 type, code; s32 val; };
 #define NQ 512u
 static struct iev iq[NQ]; static u32 ir, iw; static struct evq ievq;
+static u32 presses_seen; static struct waitq pressq;
 void input_event(int type, int code, int val) {
+    if (type == 1 && val == 1) presses_seen++;
     if (iw - ir == NQ) ir++;
     u64 t = now_ns() / 1000; iq[iw++ % NQ] = (struct iev){t / 1000000, t % 1000000, type, code, val};
-    if (!type) ev_wake(&ievq);
+    if (!type) { ev_wake(&ievq); wake_all(&pressq); }
 }
 static s64 in_read(struct file *f, void *b, u64 n, s64 *p) {
     if (ir == iw) { if (f->flags & O_NONBLOCK) return -EAGAIN; int r = EV_WAIT(&ievq, ir != iw); if (r) return r; }
@@ -42,6 +44,8 @@ static void mouse_byte(u8 b) {
     last = mpk[0]; input_event(0, 0, 0);
 }
 static void ps2_irq(void *a) { for (int i = 0; i < 32; i++) { u8 s = inb(0x64); if (!(s & 1) || s == 0xff) break; u8 b = inb(0x60); if (s & 0x20) mouse_byte(b); else kbd_byte(b); } }
+// Some laptops describe the keyboard interrupt only in ACPI bytecode. If it does not arrive, polling keeps the keyboard alive.
+static void ps2_poll(void *a) { for (;;) { u8 s = inb(0x64); if (s & 1 && s != 0xff) ps2_irq(0); u64 f = irq_save(); wait_on(0, now_ns() + 10000000); irq_restore(f); } }
 static bool ps2_wait(bool in) { for (int i = 0; i < 10000; i++) { u8 s = inb(0x64); if (in ? s & 1 : !(s & 2)) return true; udelay(10); } return false; }
 static void ps2_cmd(u8 c) { ps2_wait(false); outb(0x64, c); }
 static int ps2_get(void) { return ps2_wait(true) ? inb(0x60) : -1; }
@@ -55,6 +59,7 @@ void input_init(void) {
     if (mouse) { static const u8 rates[] = {200, 100, 80}; for (int i = 0; i < 3; i++) { aux(0xf3); aux(rates[i]); } aux(0xf2); if (ps2_get() == 3) mlen = 4; aux(0xf3); aux(100); aux(0xf4); }
     ps2_cmd(0xae); irq_legacy(1, ps2_irq, 0); irq_legacy(12, ps2_irq, 0);
     ps2_cmd(0x60); ps2_wait(false); outb(0x60, (cfg & ~0x30) | 0x43);
+    if (!in_vm) { struct thread *t = thread_new("ps2poll", ps2_poll, 0); thread_ready(t); }
     kprintf("ps2: keyboard%s\n", mouse ? mlen == 4 ? ", wheel mouse" : ", mouse" : "");
 }
 // ACPI fixed hardware. The S5 sleep type comes from the _S5_ package in the DSDT.
@@ -70,4 +75,13 @@ void power_off(void) {
     panic("power off failed");
 }
 void power_reset(void) { __asm__ volatile("cli"); u8 *f = acpi_find("FACP"); if (f && *(u32 *)(f + 4) >= 129 && f[116] == 1) { outb(*(u64 *)(f + 120), f[128]); udelay(100000); } outb(0xcf9, 6); udelay(100000); ps2_cmd(0xfe); for (;;) __asm__ volatile("hlt"); }
-s64 power_sleep(void) { return -ENOSYS; }
+// Sleep: programs are held, everything is saved, the processors idle until a key or button is pressed. The desktop shows a black screen.
+// Firmware-assisted sleep (s2idle with the display switched off) needs the graphics driver and is not done yet.
+bool asleep;
+s64 power_sleep(void) {
+    if (PROC->cls) return -EPERM;
+    fs_sync(); asleep = true; for (struct proc *p = procs; p; p = p->next) if (p->cls) for (struct thread *t = p->threads; t; t = t->sibling) if (t->state == T_RUN && t != cur) lapic_ipi(cpus[t->last_cpu].lapic, 33);
+    kprintf("sleep\n"); u64 t0 = now_ns(); u32 seen; do { seen = presses_seen; while (presses_seen == seen) wait_on(&pressq, 0); } while (now_ns() - t0 < 400000000);      // ignore the key that started it
+    asleep = false; for (struct proc *p = procs; p; p = p->next) if (p->cls) for (struct thread *t = p->threads; t; t = t->sibling) if (t->state == T_BLOCK && t->held) thread_wake(t);
+    kprintf("awake after %lu s\n", (now_ns() - t0) / 1000000000); return 0;
+}

@@ -26,6 +26,8 @@ int snprintf(char *, size_t, const char *, ...) __attribute__((format(printf, 3,
 void kprintf(const char *, ...) __attribute__((format(printf, 1, 2)));
 _Noreturn void panic(const char *, ...) __attribute__((format(printf, 1, 2)));
 extern char klog[]; extern u32 klog_len;
+extern u32 *con_fb, con_w, con_h, con_pitch; void con_show(const char *title);      // error screen
+extern bool in_vm;
 
 // x86 helpers
 static inline void outb(u16 p, u8 v) { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -85,7 +87,7 @@ struct waitq { struct thread *head; };
 struct thread {
     u64 krsp;                             // must stay first: used by switch_to
     u64 kstack; struct thread *next;      // run queue or wait queue link
-    struct waitq *wq; u64 wake_at; int state; bool timed_out, in_sleepers;
+    struct waitq *wq; u64 wake_at; int state; bool timed_out, in_sleepers, held;
     struct thread *sleep_next;
     int tid, last_cpu, pin; u8 cls; u64 ran; struct proc *proc; struct thread *sibling;
     u64 fs_base, gs_base; void *fpu; struct regs *uregs;

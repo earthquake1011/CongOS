@@ -1,11 +1,11 @@
 // HID report descriptor parser and the drivers on top of it: keyboard, mouse/tablet, multitouch touchpad.
 #include "pci.h"
 struct field { u8 id, flags, size, slot; u16 off, page, usage; s32 lmin, lmax; };      // one value per field; slot = finger collection number
-struct hid { struct field f[256]; int n; bool ids, pad; int nslot; u8 keys[32], mods; u32 btn; int maxx, maxy;
+struct hid { int modeid; struct field f[256]; int n; bool ids, pad; int nslot; u8 keys[32], mods; u32 btn; int maxx, maxy;
     int lx, ly, lc, startx, starty, travel, sx, sy; u64 down; int maxc; bool tapheld; };
 struct glob { u16 page; s32 lmin, lmax; u32 size, count; u8 id; };
 struct hid *hid_parse(const u8 *d, int len) {
-    struct hid *h = kzalloc(sizeof *h); struct glob g = {0}, st[4]; int sp = 0; u32 us[64], nu = 0, umin = 0, umax = 0; bool range = false; u16 bits[256] = {0}; int depth = 0, fdepth = -1, slot = 0;
+    struct hid *h = kzalloc(sizeof *h); h->modeid = -1; struct glob g = {0}, st[4]; int sp = 0; u32 us[64], nu = 0, umin = 0, umax = 0; bool range = false; u16 bits[256] = {0}; int depth = 0, fdepth = -1, slot = 0;
     for (int i = 0; i < len;) {
         u8 p = d[i++]; if (p == 0xfe) { i += 2 + d[i]; continue; } int n = (p & 3) == 3 ? 4 : p & 3; if (i + n > len) break; u32 v = 0; for (int k = 0; k < n; k++) v |= (u32)d[i + k] << k * 8; s32 sv = n == 1 ? (s8)v : n == 2 ? (s16)v : (s32)v; i += n;
         switch (p & 0xfc) {
@@ -19,13 +19,15 @@ struct hid *hid_parse(const u8 *d, int len) {
                 u32 u = range ? MIN(umin + k, umax) : nu ? us[MIN(k, nu - 1)] : 0;
                 if (!(v & 1) && h->n < 256 && (u >> 16) && g.size <= 32) { if (!(v & 2)) u = range ? umin : u; h->f[h->n++] = (struct field){g.id, v, g.size, fdepth >= 0 ? slot : 0, bits[g.id], u >> 16, u, g.lmin, g.lmax}; if (u == 0x10030) h->maxx = g.lmax; if (u == 0x10031) h->maxy = g.lmax; }
                 bits[g.id] += g.size;
-            } // fallthrough
-        case 0x90: case 0xb0: nu = 0; range = false; break;
+            }
+            nu = 0; range = false; break;
+        case 0x90: case 0xb0: if ((p & 0xfc) == 0xb0 && nu && us[0] == 0xd0052) h->modeid = g.id; nu = 0; range = false; break;
         }
     }
     h->nslot = slot; return h;
 }
 void hid_free(struct hid *h) { kfree(h); }
+int hid_input_mode(struct hid *h) { return h->modeid; }
 bool hid_is_touchpad(struct hid *h) { return h->pad && h->nslot; }
 static s32 get(const u8 *d, int len, struct field *f) {
     u32 v = 0; for (int i = 0; i < f->size; i++) { int b = f->off + i; if (b / 8 >= len) return 0; v |= (u32)(d[b / 8] >> (b & 7) & 1) << i; }
@@ -46,25 +48,25 @@ static void touch(struct hid *h, int n, int x, int y, bool click) { // n fingers
         if (n == 1 && (h->travel > 6 || t - h->down > 150000000)) { if (dx) input_event(2, 0, dx); if (dy) input_event(2, 1, dy); sync = dx || dy; }
         if (n == 2) { h->sy -= dy; while (h->sy >= 24) { input_event(2, 8, 1); h->sy -= 24; sync = true; } while (h->sy <= -24) { input_event(2, 8, -1); h->sy += 24; sync = true; } }
     }
+    if (click) h->travel = 1000;                                    // a pressed button is not also a tap
     h->lx = x; h->ly = y; h->lc = n;
     u32 want = click ? h->btn ? h->btn : n >= 2 ? 2 : 1 : 0; for (int i = 0; i < 2; i++) if ((want ^ h->btn) >> i & 1) { input_event(1, 0x110 + i, want >> i & 1); sync = true; } h->btn = want;
     if (sync) input_event(0, 0, 0);
 }
 void hid_report(struct hid *h, const u8 *d, int len) {
     int id = 0; if (h->ids) { if (len < 1) return; id = *d++; len--; }
-    u8 now[32] = {0}, mods = 0; u32 btn = 0; bool kb = false, ms = false, sync = false, pad = false, tip[8] = {0}; int px[8] = {0}, py[8] = {0}, cnt = -1; bool click = false;
+    u8 now[32] = {0}, mods = 0; u32 btn = 0; bool kb = false, ms = false, sync = false, pad = false, tip[8] = {0}; int px[8] = {0}, py[8] = {0}; bool click = false, pr = false; for (int i = 0; i < h->n; i++) pr |= h->pad && h->f[i].id == id && h->f[i].slot;   // pr: this report carries fingers; other reports of a touchpad behave like a mouse
     for (int i = 0; i < h->n; i++) {
         struct field *f = &h->f[i]; if (f->id != id) continue;
         s32 v = get(d, len, f);
         if (f->page == 7) { kb = true; if (f->flags & 2) { if (f->usage >= 0xe0 && f->usage < 0xe8) mods |= !!v << (f->usage - 0xe0); else if (v && f->usage < 256) now[f->usage / 8] |= 1 << (f->usage & 7); } else if (v > 3 && v < 256) now[v / 8] |= 1 << (v & 7); else if (v == 1) return; }
-        else if (h->pad && f->slot && f->slot <= 8) { pad = true; int s = f->slot - 1; if (f->page == 13 && f->usage == 0x42) tip[s] = v; if (f->page == 1 && f->usage == 0x30) px[s] = v; if (f->page == 1 && f->usage == 0x31) py[s] = v; }
-        else if (h->pad && f->page == 13 && f->usage == 0x54) cnt = v;
-        else if (f->page == 9 && f->usage && f->usage <= 5) { if (h->pad) click |= v; else { ms = true; btn |= !!v << (f->usage - 1); } }
-        else if (!h->pad && f->page == 1 && f->usage >= 0x30 && f->usage <= 0x38) {
+        else if (pr && f->slot && f->slot <= 8) { pad = true; int s = f->slot - 1; if (f->page == 13 && f->usage == 0x42) tip[s] = v; if (f->page == 1 && f->usage == 0x30) px[s] = v; if (f->page == 1 && f->usage == 0x31) py[s] = v; }
+        else if (f->page == 9 && f->usage && f->usage <= 5) { if (pr) click |= v; else { ms = true; btn |= !!v << (f->usage - 1); } }
+        else if (!pr && f->page == 1 && f->usage >= 0x30 && f->usage <= 0x38) {
             if (f->usage == 0x38) { if (v) { input_event(2, 8, -v); sync = true; } } else if (f->usage < 0x32) { if (f->flags & 4) { if (v) { input_event(2, f->usage - 0x30, v); sync = true; } } else { input_event(3, f->usage - 0x30, (s64)(v - f->lmin) * 32767 / MAX(f->lmax - f->lmin, 1)); sync = true; } }
         }
     }
-    if (pad) { int n = 0, x = 0, y = 0; for (int i = 0; i < 8; i++) if (tip[i]) { n++; x += px[i]; y += py[i]; } (void)cnt; int k = MAX(h->maxx, 1); if (n) { x = (s64)x * 1200 / n / k; y = (s64)y * 1200 / n / k; } touch(h, n, n ? x : h->lx, n ? y : h->ly, click); return; }
+    if (pad) { int n = 0, x = 0, y = 0; for (int i = 0; i < 8; i++) if (tip[i]) { n++; x += px[i]; y += py[i]; } int k = MAX(h->maxx, 1); if (n) { x = (s64)x * 1200 / n / k; y = (s64)y * 1200 / n / k; } touch(h, n, n ? x : h->lx, n ? y : h->ly, click); return; }
     if (kb) {
         for (int i = 0; i < 8; i++) if ((mods ^ h->mods) >> i & 1) { input_event(1, modmap[i], mods >> i & 1); sync = true; }
         for (int i = 4; i < 256; i++) { bool a = now[i / 8] >> (i & 7) & 1, b = h->keys[i / 8] >> (i & 7) & 1; if (a != b && keymap[i]) { input_event(1, keymap[i], a); sync = true; void key_repeat(int, bool); key_repeat(keymap[i], a); } }

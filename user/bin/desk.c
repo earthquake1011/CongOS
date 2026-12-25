@@ -131,7 +131,7 @@ covered:
         b = sbox(); round_rect(&s, b, 18, sopen ? 0xff10141b : rect_has(b, mx, my) ? 0x34ffffff : 0x20ffffff); if (sopen) round_frame(&s, b, 18, C_ACC); icon_draw(&s, b.x + 10, b.y + 6, 24, "search"); surf qs = surf_clip(s, (rect){b.x + 38, b.y, b.w - 50, b.h}); int tw = text_w(f_sans, 14, q, -1), off = MAX(tw - (b.w - 56), 0);
         if (sopen && *q) text(&qs, f_sans, 14, b.x + 40 - off, b.y + 23, C_TEXT, q); else text(&qs, f_sans, 14, b.x + 40, b.y + 23, C_DIM, "Search anything"); if (sopen) fill(&s, (rect){b.x + 40 + tw - off + 1, b.y + 9, 1, 18}, C_TEXT);
         cl *t[32]; int k = tasks(t); for (int i = 0; i < k; i++) { rect r; task_layout(i, &r); surf z = surf_clip(s, r); bool on = t[i] == act; if (on || rect_has(r, mx, my)) round_rect(&z, r, 9, on ? 0x2cffffff : 0x18ffffff); round_rect(&z, (rect){r.x + r.w / 2 - (on ? 14 : 4), r.y + r.h - 3, on ? 28 : 8, 3}, 1, on ? C_ACC : 0xff7b8496); icon_draw(&z, r.x + 8, r.y + 7, 22, t[i]->icon[0] ? t[i]->icon : "file"); z = surf_clip(z, (rect){r.x, r.y, r.w - 8, r.h}); text(&z, f_sans, 13, r.x + 37, r.y + 23, t[i]->min ? C_DIM : C_TEXT, t[i]->title); }
-        u64 now = wall_s() + 7 * 3600, dn = now / 86400 + 719468; u32 e = dn / 146097, y = dn - e * 146097, yy = (y - y / 1460 + y / 36524 - y / 146096) / 365, doy = y - (365 * yy + yy / 4 - yy / 100), mp = (5 * doy + 2) / 153, dd = doy - (153 * mp + 2) / 5 + 1, mm = mp < 10 ? mp + 3 : mp - 9; char tm[32]; snprintf(tm, sizeof tm, "%02lu:%02lu", now / 3600 % 24, now / 60 % 60); text(&s, f_bold, 14, W - 16 - text_w(f_bold, 14, tm, -1), p.y + 21, C_TEXT, tm); snprintf(tm, sizeof tm, "%02u/%02u/%u", dd, mm, yy + e * 400 + (mm <= 2)); text(&s, f_sans, 12, W - 16 - text_w(f_sans, 12, tm, -1), p.y + 38, C_DIM, tm);
+        u64 now = wall_s() + tz(), dn = now / 86400 + 719468; u32 e = dn / 146097, y = dn - e * 146097, yy = (y - y / 1460 + y / 36524 - y / 146096) / 365, doy = y - (365 * yy + yy / 4 - yy / 100), mp = (5 * doy + 2) / 153, dd = doy - (153 * mp + 2) / 5 + 1, mm = mp < 10 ? mp + 3 : mp - 9; char tm[32]; snprintf(tm, sizeof tm, "%02lu:%02lu", now / 3600 % 24, now / 60 % 60); text(&s, f_bold, 14, W - 16 - text_w(f_bold, 14, tm, -1), p.y + 21, C_TEXT, tm); snprintf(tm, sizeof tm, "%02u/%02u/%u", dd, mm, yy + e * 400 + (mm <= 2)); text(&s, f_sans, 12, W - 16 - text_w(f_sans, 12, tm, -1), p.y + 38, C_DIM, tm);
         rect v = langr(); round_rect(&s, v, 7, vi ? C_ACC : 0x20ffffff); text(&s, f_bold, 12, v.x + 9, v.y + 18, 0xffffffff, vi ? "VI" : "EN");
     }
     if (sopen && rect_and(pad(sr()), d).w) draw_search(&s);
@@ -166,7 +166,7 @@ static void scan_icons(void) {
     nic = 0; int f = open("/root/Desktop", O_RDONLY | O_DIRECTORY, 0); char b[4096]; s64 n;
     if (f >= 0) { while ((n = getdents(f, b, sizeof b)) > 0) for (s64 o = 0; o < n;) { struct dirent *e = (void *)(b + o); o += e->reclen; if (e->name[0] == '.' || nic == 64) continue; char p[300]; snprintf(p, sizeof p, "/root/Desktop/%s", e->name); struct stat s; if (stat(p, &s) < 0) continue; strlcpy(ic[nic].name, e->name, 128); ic[nic++].icon = file_icon(e->name, s.mode); } close(f); }
 }
-static void power(int k) { SC(162, 0, 0, 0, 0, 0, 0); SC(169, 0xfee1dead, 672274793, k == 0 ? 0xd000fce2 : k == 1 ? 0x1234567 : 0x4321fedc, 0, 0, 0); }
+static void power(int k) { if (k == 0) { fill(&fb, (rect){0, 0, W, H}, 0xff000000); SC(169, 0xfee1dead, 672274793, 0xd000fce2, 0, 0, 0); struct input e[64]; while (read(inp, e, sizeof e) > 0) {} mods = btn = 0; damage(screen()); return; } SC(162, 0, 0, 0, 0, 0, 0); SC(169, 0xfee1dead, 672274793, k == 0 ? 0xd000fce2 : k == 1 ? 0x1234567 : 0x4321fedc, 0, 0, 0); }
 static void open_icon(int i) { char p[300]; snprintf(p, sizeof p, "/root/Desktop/%s", ic[i].name); open_path(p); }
 static void close_menus(void) { if (menu) { rect m = menur(); damage(pad(m)); } if (ctx) { rect m = ctxr(); damage(pad(m)); } menu = ctx = false; damage(panel()); }
 static void open_menu(void) { bool o = menu; close_menus(); menu = !o; rect m = menur(); damage(pad(m)); }
@@ -244,6 +244,7 @@ static void input(void) {
     if (moved) motion();
     rect c = curs(); if (c.x != old.x || c.y != old.y) { damage(old); damage(c); }
 }
+int powerask;
 static bool client(cl *c) {
     msg m; char ctl[24]; struct iovec v = {(char *)&m + c->off, sizeof m - c->off}; struct { void *n; u64 nl; void *i; u64 il; void *c; u64 cl; u64 fl; } h = {0, 0, &v, 1, ctl, 24, 0}; memcpy(&m, c->part, c->off);
     s64 n = SC(47, c->fd, &h, 0x40000040, 0, 0, 0); if (n == -EAGAIN) return true; if (n <= 0) return false;
@@ -255,6 +256,7 @@ static bool client(cl *c) {
     } else if (fd >= 0) close(fd);
     if (m.type == M_DAMAGE && c->mapped && !c->min) damage(rect_and((rect){c->r.x + m.a, c->r.y + m.b, m.c, m.d}, c->r));
     if (m.type == M_TITLE) { m.s[63] = 0; strlcpy(c->title, m.s, 64); damage((rect){c->r.x, c->r.y - TITLE_H, c->r.w, TITLE_H}); damage(panel()); }
+    if (m.type == M_POWER) { extern int powerask; powerask = m.a + 1; }
     if (m.type == M_WALLPAPER) { m.s[231] = 0; conf_set("wallpaper", m.s); set_wall(m.s); }
     return true;
 }
@@ -273,6 +275,7 @@ int main(void) {
         if (pf[1].revents) { int c = SC(288, lsock, 0, 0, O_CLOEXEC | O_NONBLOCK, 0, 0); if (c >= 0) { cl *k = calloc(1, sizeof *k), **q = &top; k->fd = c; while (*q) q = &(*q)->below; *q = k; } }
         if (pf[3].revents) warn_read(nfd); if (warn.until && now_ns() > warn.until) { warn.until = 0; if (warn.closed) { warn.pid = 0; damage(screen()); } }
         for (int i = 4; i < n; i++) if (pf[i].revents) { bool ok = true; for (int k = 0; k < 8 && ok; k++) { ok = client(who[i]); struct pollfd z = {who[i]->fd, POLLIN, 0}; if (!ok || poll(&z, 1, 0) <= 0) break; } if (!ok) drop(who[i]); }
+        if (powerask) { int k = powerask - 1; powerask = 0; power(k); }
         static u64 dt; struct stat ds; if (!stat("/root/Desktop", &ds) && (u64)ds.mtime * 1000000000 + ds.mtn != dt) { bool first = !dt; dt = ds.mtime * 1000000000 + ds.mtn; if (!first) { scan_icons(); damage((rect){0, 0, W, H - PANEL_H}); } }
     }
 }

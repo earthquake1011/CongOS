@@ -140,3 +140,4 @@ void sort(void *base, int n, int sz, int (*cmp)(const void *, const void *)) {  
         for (int c; (c = r * 2 + 1) < e; r = c) { if (c + 1 < e && cmp(a + c * sz, a + (c + 1) * sz) < 0) c++; if (cmp(a + r * sz, a + c * sz) >= 0) break; swap(a + r * sz, a + c * sz, sz); }
     }
 }
+s64 tz(void) { static s64 v; static bool have; if (!have) { have = true; char *t = read_file("/etc/timezone", 0); v = t ? strtol(t, 0, 10) * 3600 : 0; free(t); } return v; }
