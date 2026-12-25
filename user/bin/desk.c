@@ -6,7 +6,7 @@
 int telex_word(const char *raw, int n, u32 *out);
 typedef struct cl { int fd; u32 *map; u64 maplen; surf s; rect r; char title[64], icon[32]; bool mapped, min, max; rect old; struct cl *below; int off; char part[sizeof(msg)]; } cl;   // r is the content area
 static cl *top; static surf fb, back, wall, glass; static int W, H, mx, my, btn, mods; static bool bgr, vi, menu, ctx, caps; static rect dmg[16]; static int ndmg; static int lsock, inp; static cl *drag, *grab; static int dragmode, ox, oy; static rect dr0; static int ctxx, ctxy; static u64 lastclick; static int lx, ly;
-static struct { const char *name, *icon; char *argv[3]; } apps[] = {{"Files", "folder", {"files", 0}}, {"Terminal", "term", {"term", 0}}, {"Text Editor", "edit", {"edit", 0}}, {"Browser", "globe", {"browser", 0}}, {"Settings", "gear", {"settings", 0}}};
+static struct { const char *name, *icon; char *argv[5]; } apps[] = {{"Files", "folder", {"files", 0}}, {"Terminal", "term", {"term", 0}}, {"Text Editor", "edit", {"edit", 0}}, {"Claude Code", "claude", {"term", "sh", "-c", "cd /D; [ -x /usr/bin/claude ] || install claude; claude; exec sh", 0}}, {"Settings", "gear", {"settings", 0}}};
 static struct { char name[128]; const char *icon; } ic[64]; static int nic, icsel = -1;
 #define SH 30                                                       // how far window shadows reach
 static rect pad(rect m) { return (rect){m.x - SH, m.y - SH, m.w + 2 * SH, m.h + 2 * SH}; }
@@ -58,7 +58,7 @@ static const char *micon(int i) { return i < NELEM(apps) ? apps[i].icon : "power
 static const struct { const char *name, *tab, *icon, *words; } sets[] = {
     {"Wallpaper", "wallpaper", "image", "background desktop picture theme hinh nen anh nen giao dien personalization"}, {"Display", "display", "desktop", "screen resolution graphics man hinh do phan giai monitor"}, {"Storage", "storage", "drive", "disk space drive o dia o cung dung luong bo nho luu tru free"},
     {"Power", "power", "power", "nguon battery pin"}, {"Sleep", "power", "power", "ngu suspend"}, {"Restart", "power", "power", "khoi dong lai reboot"}, {"Shut down", "power", "power", "tat may power off"}, {"About this computer", "about", "gear", "thong tin may system info cpu ram memory processor version bo xu ly phien ban"}};
-static const char *akeys[] = {"thu muc explorer o dia tep tin file manager", "cmd console shell cli dong lenh lenh", "notepad soan thao van ban note ghi chu", "web internet trinh duyet luot web chrome", "cai dat thiet lap control panel tuy chinh"};
+static const char *akeys[] = {"thu muc explorer o dia tep tin file manager", "cmd console shell cli dong lenh lenh", "notepad soan thao van ban note ghi chu", "ai tro ly lap trinh code assistant anthropic", "cai dat thiet lap control panel tuy chinh"};
 enum { R_APP, R_SET, R_WIN, R_DIR, R_FILE, R_TEXT }; static const char *kinds[] = {"App", "Setting", "Window", "Folder", "File", "Text match"}, *chips[] = {"All", "Apps", "Settings", "Folders", "Files"};
 static struct res { int kind, idx, score; } rs[80]; static int nrs, ssel, stop_, chip; static bool sopen; static char q[200]; static char recent[16][300]; static int nrecent; static int cpipe = -1, cpid; static u64 cat_; static char cq[200];
 static rect sr(void) { return (rect){56, H - PANEL_H - 10 - MIN(560, H - PANEL_H - 30), MIN(640, W - 80), MIN(560, H - PANEL_H - 30)}; }

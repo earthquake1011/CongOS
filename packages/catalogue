@@ -1,0 +1,26 @@
+serial 1798201887
+
+name claude
+version latest
+about Claude Code, the AI coding assistant from Anthropic
+needs musl bash
+kind claude
+url https://downloads.claude.ai/claude-code-releases
+platform linux-x64-musl
+file /usr/lib/claude/claude
+link /usr/bin/claude
+
+name bash
+version 5.2.26-r0
+about The GNU shell, for scripts that need it
+needs musl
+kind tar
+url https://raw.githubusercontent.com/earthquake1011/CongOS/main/packages/files/bash.tar.gz
+sha256 6b6b49325854742c2a30b3b98a7b13b0f385efe81085c82600aa83c0ad1788c5
+
+name musl
+version 1.2.5-r3
+about C library that lets CongOS run programs made for Linux
+kind tar
+url https://raw.githubusercontent.com/earthquake1011/CongOS/main/packages/files/musl.tar.gz
+sha256 e3865c8f48a6aef310382e937e71e84ada563d64bea483dd7ddd8a1fadb5a0fe

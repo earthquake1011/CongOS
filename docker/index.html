@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>CongOS</title>
+<style>html,body{margin:0;height:100%;background:#0d0f14;overflow:hidden;font:14px system-ui,sans-serif}#s{position:absolute;inset:0}#s canvas{cursor:none!important}#b{position:fixed;top:8px;right:8px;z-index:2;display:flex;gap:6px;opacity:.35;transition:opacity .15s}#b:hover,#b:focus-within{opacity:1}button{color:#e6e9ef;background:#2b303a;border:1px solid #4a5366;border-radius:8px;padding:6px 12px;cursor:pointer}#m{position:fixed;inset:0;display:grid;place-items:center;color:#98a1b2}</style>
+<div id="m">Starting CongOS…</div><div id="s"></div>
+<div id="b"><button id="p" title="Types the text on your clipboard into CongOS">Paste</button><button id="f">Full screen</button></div>
+<script type="module">
+import RFB from './core/rfb.js';
+const $ = id => document.getElementById(id); let rfb;
+function connect() {
+  rfb = new RFB($('s'), `ws://${location.hostname}:5700/`); rfb.scaleViewport = true; rfb.background = '#0d0f14';
+  rfb.addEventListener('connect', () => { $('m').hidden = true; rfb.focus(); });
+  rfb.addEventListener('disconnect', () => { $('m').hidden = false; $('m').textContent = 'CongOS is off. Reconnecting…'; $('s').replaceChildren(); setTimeout(connect, 1500); });
+}
+const pause = ms => new Promise(r => setTimeout(r, ms));
+$('p').onclick = async () => {                       // plain key presses, so it works in every CongOS program (US layout characters only)
+  let t; try { t = await navigator.clipboard.readText(); } catch { t = prompt('Text to type into CongOS:') || ''; }
+  for (const c of t.replace(/\r\n/g, '\n').slice(0, 20000)) {
+    const k = c === '\n' ? 0xff0d : c === '\t' ? 0xff09 : c.charCodeAt(0); if (k > 126 && k < 0xff00) continue;
+    const up = /[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(c); if (up) rfb.sendKey(0xffe1, 'ShiftLeft', true);
+    rfb.sendKey(k, null, true); rfb.sendKey(k, null, false); if (up) rfb.sendKey(0xffe1, 'ShiftLeft', false); await pause(4);
+  }
+  rfb.focus();
+};
+$('f').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); rfb.focus(); };
+connect();
+</script>

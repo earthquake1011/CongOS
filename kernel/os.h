@@ -50,6 +50,7 @@ int node_path(struct node *, char *buf, int cap);
 void *node_page(struct node *, u64 idx, bool create);
 s64 node_read(struct node *, void *, u64 n, u64 off); s64 node_write(struct node *, const void *, u64 n, u64 off);
 void node_truncate(struct node *, u64 size); bool node_setpage(struct node *, u64 idx, void *page); void vfs_unlink(struct node *);
+void fs_event(struct node *dir, u32 mask, const char *name); void fs_event_file(struct node *, u32 mask); void fs_event_move(void); void fs_event_gone(struct node *);   // inotify hooks
 void fs_dirty(struct node *); void fs_page_dirty(struct node *, u64 idx); void fs_adopt(struct node *); void fs_unlinked(struct node *); void fs_moved(struct node *); void fs_evict(struct node *);
 void fs_shrunk(struct node *, u64 blocks); int fs_load(struct node *, u64 idx); int fs_sync(void); void fs_throttle(void); void mem_balance(void); bool fs_room(struct node *, u64 idx); bool fs_names_left(struct node *dir); void fs_stat(u64 *total, u64 *avail); bool fs_mounted(void); extern u64 tree_gen;
 struct node *dev_add(const char *name, const struct fops *, void *priv);
@@ -67,7 +68,7 @@ struct mm *mm_new(void); struct mm *mm_fork(struct mm *); void mm_put(struct mm 
 s64 vm_map(struct mm *, u64 addr, u64 len, u32 prot, u32 flags, struct file *, struct node *, u64 off);
 int vm_unmap(struct mm *, u64 addr, u64 len); int vm_protect(struct mm *, u64, u64, u32 prot);
 s64 vm_remap(struct mm *, u64 old, u64 osz, u64 nsz, u32 flags, u64 naddr); int vm_advise(struct mm *, u64, u64, int);
-bool vm_fault(struct mm *, u64 addr, bool write, bool exec);
+bool vm_mapped(struct mm *, u64 addr); bool vm_fault(struct mm *, u64 addr, bool write, bool exec);
 bool user_ok(const void *p, u64 len, bool write);
 s64 user_str(const char *p, char *buf, u64 cap);                    // copy a path in; length or -errno
 

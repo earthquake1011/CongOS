@@ -9,7 +9,7 @@ struct node *node_new(struct node *dir, const char *name, u32 mode) {
     struct node *n = kzalloc(sizeof *n); size_t l = strlen(name) + 1;
     n->name = kmalloc(l); memcpy(n->name, name, l);
     n->mode = mode; n->ino = next_ino++; n->nlink = 1; n->mtime = wall_ns(); n->refs = 1;
-    if (dir) { n->parent = dir; n->next = dir->child; dir->child = n; n->refs++; dir->mtime = n->mtime; n->vol = dir->vol; fs_dirty(n); }   // the tree holds one reference
+    if (dir) { n->parent = dir; n->next = dir->child; dir->child = n; n->refs++; dir->mtime = n->mtime; n->vol = dir->vol; fs_dirty(n); fs_event(dir, 0x100 | ((mode & S_MT) == S_DIR ? 0x40000000 : 0), n->name); }   // the tree holds one reference
     return n;                                                       // the caller holds another
 }
 void node_get(struct node *n) { n->refs++; }
@@ -21,8 +21,9 @@ void node_put(struct node *n) {
 }
 static void detach(struct node *n) { for (struct node **p = &n->parent->child; *p; p = &(*p)->next) if (*p == n) { *p = n->next; break; } }
 struct node *node_find(struct node *d, const char *name) {
+    if (d->nops && d->nops->lookup) return d->nops->lookup(d, name);
     for (struct node *c = d->child; c; c = c->next) if (!strcmp(c->name, name)) { c->refs++; return c; }
-    return d->nops && d->nops->lookup ? d->nops->lookup(d, name) : 0;
+    return 0;
 }
 static struct node *walk(struct node *base, const char *p, bool follow, char *last, int depth) {
     struct node *n = *p == '/' || !base ? root : base; node_get(n);
@@ -94,7 +95,7 @@ s64 node_write(struct node *n, const void *b, u64 len, u64 off) {
         page_ref(V2P(p)); memcpy((u8 *)p + o, (const u8 *)b + done, c); page_unref(V2P(p)); done += c; off += c; if (off > n->size) n->size = off;
         fs_page_dirty(n, i);
     }
-    n->mtime = wall_ns(); fs_dirty(n); fs_throttle(); return done || !len ? (s64)done : -ENOSPC;
+    n->mtime = wall_ns(); fs_dirty(n); if (done && n->parent) fs_event_file(n, 2); fs_throttle(); return done || !len ? (s64)done : -ENOSPC;
 }
 void node_truncate(struct node *n, u64 size) {
     fs_adopt(n); if (size < n->size && size & 0xfff) { void *p = node_page(n, size >> 12, false); if (p) { memset((u8 *)p + (size & 0xfff), 0, PAGE - (size & 0xfff)); fs_page_dirty(n, size >> 12); } }
@@ -116,7 +117,7 @@ void file_put(struct file *f) {
     if (--f->refs) return;
     if (f->ops->poll) epoll_forget(f);
     if (f->ops->release) f->ops->release(f);
-    if (f->node) node_put(f->node);
+    if (f->node) { if (f->ops == &reg_ops) fs_event_file(f->node, f->flags & 3 ? 8 : 16); node_put(f->node); }
     kfree(f);
 }
 struct file *file_open(struct node *base, const char *path, u32 fl, u32 mode) {
@@ -241,11 +242,11 @@ void vfs_init(void *tar, u64 size) {
     mark(root, true); devdir = mkdirs("dev");
     dev_add("null", &null_ops, 0)->rdev = 0x103; dev_add("zero", &zero_ops, 0)->rdev = 0x105; dev_add("random", &rand_ops, 0); dev_add("urandom", &rand_ops, 0); dev_add("kmsg", &log_ops, 0);
 }
-void vfs_unlink(struct node *n) { detach(n); n->unlinked = true; n->nlink = 0; n->parent->mtime = wall_ns(); fs_unlinked(n); n->vol = true; node_put(n); }
+void vfs_unlink(struct node *n) { fs_event(n->parent, 0x200 | ((n->mode & S_MT) == S_DIR ? 0x40000000 : 0), n->name); fs_event_gone(n); detach(n); n->unlinked = true; n->nlink = 0; n->parent->mtime = wall_ns(); fs_unlinked(n); n->vol = true; node_put(n); }
 void vfs_attach(struct node *n, struct node *dir, const char *name) {
-    size_t l = strlen(name) + 1; char *s = kmalloc(l); memcpy(s, name, l); kfree(n->name); n->name = s; n->parent = dir; n->next = dir->child; dir->child = n; dir->mtime = wall_ns(); fs_moved(n);
+    size_t l = strlen(name) + 1; char *s = kmalloc(l); memcpy(s, name, l); kfree(n->name); n->name = s; n->parent = dir; n->next = dir->child; dir->child = n; dir->mtime = wall_ns(); fs_moved(n); fs_event(dir, 0x80 | ((n->mode & S_MT) == S_DIR ? 0x40000000 : 0), n->name);
 }
-void vfs_detach(struct node *n) { detach(n); n->parent->mtime = wall_ns(); }
+void vfs_detach(struct node *n) { fs_event_move(); fs_event(n->parent, 0x40 | ((n->mode & S_MT) == S_DIR ? 0x40000000 : 0), n->name); fs_event(n, 0x800, 0); detach(n); n->parent->mtime = wall_ns(); }
 
 // /dev/tree: a snapshot of every name in the file system, for instant search. Records: u32 id, u32 parent, u32 mode, u32 mtime, u64 size, u8 length, name.
 struct snapshot { u8 *p; u64 n, cap; int order; };

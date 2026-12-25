@@ -206,6 +206,7 @@ bool page_fault(struct regs *r, u64 addr) {
     kprintf("%s[%d]: bad address %lx in a system call, rip %lx\n", PROC->name, PROC->pid, addr, r->rip);
     do_exit(SIGSEGV, true);
 }
+bool vm_mapped(struct mm *m, u64 a) { struct vma *v = find(m, a); return v && v->start <= a; }
 bool user_ok(const void *ptr, u64 len, bool write) {
     u64 a = (u64)ptr, e = a + len; if (!len) return true;
     if (a < 0x1000 || e > USER_TOP || e < a) return false;

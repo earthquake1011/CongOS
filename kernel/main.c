@@ -1,6 +1,6 @@
 #include "os.h"
 #include "blk.h"
-void tree_init(void);
+void tree_init(void); void procfs_init(void);
 void proc_cpu_init(void); void pci_init(void); void usb_init(void); void net_init(void); void e1000_init(void); void virtio_init(void);
 void sched_init_cpu(void);
 static struct waitq pq[2]; static volatile int turn; static volatile bool done;
@@ -45,7 +45,7 @@ void kmain(struct bootinfo *bi) {
     if (bi->magic != BOOT_MAGIC) panic("bad boot info");
     kprintf("CongOS kernel\n");
     mm_init(bi); intr_init(); sched_init_cpu(); acpi_init(bi->rsdp); time_init(); proc_cpu_init(); smp_init();
-    vfs_init(P2V(bi->initrd), bi->initrd_size); pty_init(); event_init(); fb_init(bi); input_init(); pci_init(); usb_init(); net_init(); e1000_init(); virtio_init(); nvme_init(); tree_init();
+    vfs_init(P2V(bi->initrd), bi->initrd_size); pty_init(); event_init(); fb_init(bi); input_init(); pci_init(); usb_init(); net_init(); e1000_init(); virtio_init(); nvme_init(); tree_init(); procfs_init();
     kprintf("mem: %lu MiB total, %lu MiB free; tsc %lu MHz; wall %lu\n", mem_total >> 20, mem_free >> 20, tsc_khz / 1000, wall_ns() / 1000000000);
     kprintf("fb: %ux%u pitch %u at %lx; initrd %lu KiB\n", bi->fb_w, bi->fb_h, bi->fb_pitch, (u64)bi->fb_phys, (u64)bi->initrd_size >> 10);
     if (bi->fb_phys) {

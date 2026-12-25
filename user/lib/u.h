@@ -6,8 +6,8 @@
 #include <stdbool.h>
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
 typedef int8_t s8; typedef int16_t s16; typedef int32_t s32; typedef int64_t s64;
-#define MIN(a, b) ((a) < (b) ? (a) : (b))
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define MIN(a, b) ({ __auto_type a_ = (a); __auto_type b_ = (b); a_ < b_ ? a_ : b_; })      // each argument is evaluated once
+#define MAX(a, b) ({ __auto_type c_ = (a); __auto_type d_ = (b); c_ > d_ ? c_ : d_; })
 #define CLAMP(x, a, b) MIN(MAX(x, a), b)
 #define NELEM(a) ((int)(sizeof(a) / sizeof *(a)))
 static inline s64 sc(s64 n, s64 a, s64 b, s64 c, s64 d, s64 e, s64 f) {

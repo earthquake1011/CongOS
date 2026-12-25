@@ -4,7 +4,7 @@ A small, fast operating system for x86-64 laptops, written from scratch: its own
 
 The kernel is not Linux and contains no Linux code. It implements the Linux system call interface, so that existing Linux programs can run on it.
 
-**Status: early test version.** It runs in a virtual machine and has not been tried on real hardware yet. Files are saved on CongFS, a crash-safe file system kept in one image file. Sleep, the browser, Wi-Fi, sound and GPU acceleration are not implemented.
+**Status: early test version.** It runs in a virtual machine and has not been tried on real hardware yet. Files are saved on CongFS, a crash-safe file system kept in one image file. Programs come from `install NAME`, over the system's own TLS 1.3 client, from a signed catalogue; `install claude` gets Claude Code. Sleep, a web browser, Wi-Fi, sound and GPU acceleration are not implemented.
 
 ## Try it
 
@@ -27,6 +27,9 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
     tools/crash.py                   # power-failure test of the file system
     tools/ext4test.py                # checks that nothing outside the image file is ever written
     tools/fsck.py IMAGE -l           # independent CongFS checker
+    tools/cryptotest.py              # compares the cryptography with OpenSSL
+    tools/tlstest.py                 # broken and forged certificates, altered traffic
+    tools/mockapi.py PORT            # scripted API for testing Claude Code offline
 
 ## Layout
 
@@ -36,4 +39,5 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
 | `kernel/` | Kernel and drivers |
 | `user/lib/` | User runtime, graphics, window protocol, image decoders |
 | `user/bin/` | Desktop, applications, shell, tools |
+| `packages/` | Signed package catalogue used by `install` |
 | `rootfs/` | Files copied into the system image (fonts, see `rootfs/usr/fonts/LICENSE`) |

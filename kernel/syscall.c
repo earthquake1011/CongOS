@@ -10,6 +10,7 @@ s64 us_create(int); s64 us_pair(int, int *); s64 us_bind(struct file *, const ch
 s64 us_send(struct file *, const struct iov *, int, struct file **, int, bool); s64 us_recv(struct file *, const struct iov *, int, struct file **, int *, bool, bool);
 void vfs_unlink(struct node *); void vfs_attach(struct node *, struct node *, const char *); void vfs_detach(struct node *);
 s64 inet_syscall(int nr, struct regs *r, struct file *f);
+s64 inotify_create(u32); s64 inotify_add(int, const char *, u32); s64 inotify_rm(int, int);
 void power_off(void); void power_reset(void); s64 power_sleep(void);
 
 u64 ts_ns(const u64 *t) { return (s64)t[0] < 0 ? 0 : MIN(t[0], 1ull << 33) * 1000000000 + t[1]; }
@@ -59,7 +60,7 @@ static s64 rwv(struct file *f, struct iov *v, int n, s64 *pos, bool wr) {
 static s64 sys_getdents(struct file *f, u8 *b, u64 cap) {
     if (!f) return -EBADF;
     if (!f->node || (f->node->mode & S_MT) != S_DIR) return -ENOTDIR;
-    U(b, cap, true); struct node *d = f->node; if (d->nops && d->nops->readdir && !d->loaded) { d->loaded = true; d->nops->readdir(d); }
+    U(b, cap, true); struct node *d = f->node; if (d->nops && d->nops->readdir && !f->pos) d->nops->readdir(d);
     u64 o = 0; s64 i = 0; struct node *c = d->child;
     while (c && i < f->pos - 2) c = c->next, i++;
     for (;;) {
@@ -100,9 +101,7 @@ static s64 sys_rename(int d1, const char *u1, int d2, const char *u2, u32 fl) {
 }
 static s64 sys_readlink(int dfd, const char *up, char *b, s64 cap) {
     PATH(p, up); s64 e; struct node *bs = base_of(dfd, p, &e); if (!bs) return e; if (cap <= 0) return -EINVAL; U(b, cap, true); char t[1024];
-    if (!strcmp(p, "/proc/self/exe") && PROC->exe) node_path(PROC->exe, t, sizeof t);
-    else if (!strncmp(p, "/proc/self/fd/", 14)) { int fd = 0; for (char *c = p + 14; *c; c++) fd = fd * 10 + *c - '0'; struct file *f = fd_get(fd); if (!f) return -ENOENT; if (f->node) node_path(f->node, t, sizeof t); else strlcpy(t, "anon:[fd]", sizeof t); }
-    else { struct node *n = path_lookup(bs, p, false); if (IS_ERR(n)) return (s64)n; e = (n->mode & S_MT) == S_LNK ? 0 : -EINVAL; if (!e) strlcpy(t, n->link, sizeof t); node_put(n); if (e) return e; }
+    { struct node *n = path_lookup(bs, p, false); if (IS_ERR(n)) return (s64)n; e = (n->mode & S_MT) == S_LNK ? 0 : -EINVAL; if (!e) strlcpy(t, n->link, sizeof t); node_put(n); if (e) return e; }
     s64 l = MIN((s64)strlen(t), cap); memcpy(b, t, l); return l;
 }
 static s64 sys_fcntl(int fd, int c, u64 a) {
@@ -208,8 +207,8 @@ static s64 sys(struct regs *r) {
     case 262: return sys_stat(a, (void *)b, (void *)c, d, 0);
     case 332: return sys_stat(a, (void *)b, (void *)e, c, 1);
     case 7: U(a, b * 8, true); return do_poll((void *)a, b, deadline_ms(c));
-    case 271: case 281: {                                           // ppoll, epoll_pwait: temporary signal mask
-        u64 dl, sm = r->rax == 271 ? d : e; if (r->rax == 271) { U(a, b * 8, true); dl = 0; if (c) { U(c, 16, false); dl = ts_ns((u64 *)c); dl = dl ? now_ns() + dl : 1; } } else dl = deadline_ms(d);
+    case 271: case 281: case 441: {                                           // ppoll, epoll_pwait: temporary signal mask
+        u64 dl, sm = r->rax == 271 ? d : e; if (r->rax == 271) { U(a, b * 8, true); dl = 0; if (c) { U(c, 16, false); dl = ts_ns((u64 *)c); dl = dl ? now_ns() + dl : 1; } } else if (r->rax == 441) { dl = 0; if (d) { U(d, 16, false); dl = ts_ns((u64 *)d); dl = dl ? now_ns() + dl : 1; } } else dl = deadline_ms(d);
         if (sm) { U(sm, 8, false); t->saved_mask = t->sigmask; t->restore_mask = true; t->sigmask = *(u64 *)sm; }
         return r->rax == 271 ? do_poll((void *)a, b, dl) : ep_wait(a, (void *)b, c, dl);
     }
@@ -221,6 +220,7 @@ static s64 sys(struct regs *r) {
     case 12: return sys_brk(a);
     case 25: return vm_remap(p->mm, a, b, c, d, e);
     case 26: case 149: case 150: case 151: case 152: case 325: return 0;
+    case 27: { if (a & 0xfff || a >= USER_TOP || b > USER_TOP - a) return -EINVAL; u64 k = ALIGN_UP(b, PAGE) >> 12; U(c, k, true); for (u64 i = 0; i < k; i++) { if (!user_ok((void *)(a + i * PAGE), 1, false) && !vm_mapped(p->mm, a + i * PAGE)) return -ENOMEM; u64 *t_ = pte_get(P2V(p->mm->cr3), a + i * PAGE, false); ((u8 *)c)[i] = t_ && *t_ & PTE_P; } return 0; }
     case 28: return vm_advise(p->mm, a, b, c);
     case 13: if (a < 1 || a > 64 || (b && (a == SIGKILL || a == SIGSTOP))) return -EINVAL; if (c) { U(c, 32, true); } struct sigact old = p->sig[a - 1]; if (b) { U(b, 32, false); p->sig[a - 1] = *(struct sigact *)b; } if (c) *(struct sigact *)c = old; return 0;
     case 14: { u64 o = t->sigmask; if (b) { U(b, 8, false); u64 m = *(u64 *)b; t->sigmask = a == 0 ? o | m : a == 1 ? o & ~m : m; } if (c) { U(c, 8, true); *(u64 *)c = o; } return 0; }
@@ -334,6 +334,12 @@ static s64 sys(struct regs *r) {
     case 319: { PATH(s, a); struct node *n = node_new(0, s, S_REG | 0700); struct node *tmp = n; struct file *q = file_new(0, 0, O_RDWR); extern const struct fops *reg_fops(void); q->ops = reg_fops(); q->node = tmp; return fd_install(q, b & 1, 0); }
     case 324: if (a == 0) return 0; tlb_shootdown(p->mm->cr3); return 0;   // the IPI serialises every running thread
     case 436: for (u64 i = a; i <= b && i < (u64)p->nfds; i++) if (p->fds[i]) { if (c & 4) p->cloexec[i] = 1; else fd_close(i); } return 0;
+    case 86: case 265: return -EPERM;                               // no hard links: programs then copy or rename
+    case 253: return inotify_create(0);
+    case 294: return inotify_create(a);
+    case 254: { PATH(s, b); return inotify_add(a, s, c); }
+    case 255: return inotify_rm(a, b);
+    case 434: return -ENOSYS;                                       // pidfd_open: callers fall back to SIGCHLD
     case 40: case 326: case 275: case 276: return -EINVAL;          // sendfile & co.: callers fall back to read/write
     }
     static u64 seen[8]; if (r->rax < 512 && !(seen[r->rax / 64] >> (r->rax & 63) & 1)) { seen[r->rax / 64] |= 1ull << (r->rax & 63); kprintf("%s: unimplemented syscall %lu\n", p->name, r->rax); }
