@@ -29,6 +29,8 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
     tools/fsck.py IMAGE -l           # independent CongFS checker
     tools/cryptotest.py              # compares the cryptography with OpenSSL
     tools/tlstest.py                 # broken and forged certificates, altered traffic
+    tools/httptest.py                # reused, stale and cut connections, lengths that lie
+    tools/installtest.py             # install with cut lines, altered packages, a kill and a power cut
     tools/uilat.sh                   # delays of the desktop while programs attack it
     tools/mockapi.py PORT            # scripted API for testing Claude Code offline
 
