@@ -40,8 +40,8 @@ static bool codec(void) {
 }
 
 // Voices
-struct voice { s16 *buf; u32 r, w, frac, rate, ch, bytes; bool go, dry; struct evq q; }; static struct voice *vs[32];
-static u32 room(struct voice *v) { return VLEN - (v->w - v->r); }
+struct voice { s16 *buf; u32 r, w, frac, rate, ch, bytes, high, lim; bool go, dry; struct evq q; }; static struct voice *vs[32];
+static u32 room(struct voice *v) { u32 u = v->w - v->r; return u < v->lim ? v->lim - u : 0; }        // a program can ask for less buffering, so that its sound comes sooner
 static bool mix(s32 *o) {                                            // adds one period of every voice; false when nothing plays
     bool any = false; memset(o, 0, PER * 8); for (int i = 0; i < 32; i++) { struct voice *v = vs[i]; if (!v || !v->go) continue; any = true; u32 step = ((u64)v->rate << 16) / RATE;
         for (int k = 0; k < PER; k++) { if (v->w - v->r < 2) { if (v->w != v->r && v->dry) v->r = v->w; if (v->w == v->r) v->go = false; break; }
@@ -70,22 +70,22 @@ static void worker(void *a) {
         u64 f = irq_save(); if (!rang) wait_on(&bell, running ? now_ns() + (msi ? 8 : 4) * MS : 0); irq_restore(f); }
 }
 static void start(struct voice *v) { if (!v->go) { v->go = true; rang = true; wake_all(&bell); } }
-static int dsp_open(struct file *f) { int i = 0; while (i < 32 && vs[i]) i++; if (i == 32) return -EBUSY; struct voice *v = kzalloc(sizeof *v); if (!v) return -ENOMEM; if (!(v->buf = page_alloc(4))) { kfree(v); return -ENOMEM; } v->rate = RATE; v->ch = 2; v->bytes = 2; vs[i] = v; f->priv = v; return 0; }
+static int dsp_open(struct file *f) { int i = 0; while (i < 32 && vs[i]) i++; if (i == 32) return -EBUSY; struct voice *v = kzalloc(sizeof *v); if (!v) return -ENOMEM; if (!(v->buf = page_alloc(4))) { kfree(v); return -ENOMEM; } v->rate = RATE; v->ch = 2; v->bytes = 2; v->high = 1; v->lim = VLEN; vs[i] = v; f->priv = v; return 0; }
 static void dsp_release(struct file *f) { struct voice *v = f->priv; v->dry = true; if (v->w - v->r > 2) start(v); while (v->go && !sig_pending() && running) if (!wait_on(&v->q.w, now_ns() + 500 * MS)) break; for (int i = 0; i < 32; i++) if (vs[i] == v) vs[i] = 0; page_free(v->buf, 4); kfree(v); }    // what was written is played to the end
 static s64 dsp_write(struct file *f, const void *b, u64 n, s64 *pos) {
     (void)pos; struct voice *v = f->priv; u32 fr = v->ch * v->bytes; const u8 *p = b; u64 left = n / fr; if (!left) return n ? -EINVAL : 0;
-    while (left) { if (!room(v)) { start(v); if (f->flags & O_NONBLOCK) break; int r = EV_WAIT(&v->q, room(v) >= VLEN / 8); if (r) { if (p == (const u8 *)b) return r; break; } }
-        u32 k = MIN((u64)MIN(room(v), 1024), left); for (u32 i = 0; i < k; i++, p += fr) { s16 *o = v->buf + (v->w + i) % VLEN * 2; for (u32 c = 0; c < 2; c++) { const u8 *q = p + (c < v->ch ? c : 0) * v->bytes; o[c] = v->bytes == 1 ? (q[0] - 128) << 8 : (s16)(q[v->bytes - 2] | q[v->bytes - 1] << 8); } } v->w += k; left -= k; if (v->w - v->r >= PER * (AHEAD + 3)) start(v); breathe(); }
+    while (left) { if (!room(v)) { start(v); if (f->flags & O_NONBLOCK) break; int r = EV_WAIT(&v->q, room(v) >= v->lim / 8); if (r) { if (p == (const u8 *)b) return r; break; } }
+        u32 k = MIN((u64)MIN(room(v), 1024), left); for (u32 i = 0; i < k; i++, p += fr) { s16 *o = v->buf + (v->w + i) % VLEN * 2; for (u32 c = 0; c < 2; c++) { const u8 *q = p + (c < v->ch ? c : 0) * v->bytes; o[c] = v->bytes == 1 ? (q[0] - 128) << 8 : (s16)(q[v->high - 1] | q[v->high] << 8); } } v->w += k; left -= k; if (v->w - v->r >= MIN(PER * (AHEAD + 3), v->lim * 3 / 4)) start(v); breathe(); }
     return p == (const u8 *)b ? -EAGAIN : p - (const u8 *)b;
 }
-static int dsp_poll(struct file *f, struct pollent *e) { struct voice *v = f->priv; ev_add(&v->q, e); return room(v) >= VLEN / 8 ? POLLOUT : 0; }
+static int dsp_poll(struct file *f, struct pollent *e) { struct voice *v = f->priv; ev_add(&v->q, e); return room(v) >= v->lim / 8 ? POLLOUT : 0; }
 static s64 dsp_ioctl(struct file *f, u32 c, u64 arg) {
     struct voice *v = f->priv; u32 fr = v->ch * v->bytes, *a = (u32 *)arg; if (c == 0x5000) { v->r = v->w; v->go = false; return 0; } if (c == 0x5008) { start(v); return 0; }
     if (c == 0x5001) { v->dry = true; if (v->w != v->r) start(v); int r = EV_WAIT(&v->q, !v->go); v->dry = false; return r; } if (!user_ok(a, c == 0x8010500c ? 16 : 4, true)) return -EFAULT;
     if (c == 0xc0045002) { v->rate = *a = MIN(MAX(*a, 4000), 192000); return 0; } if (c == 0xc0045003) { v->ch = *a ? 2 : 1; return 0; } if (c == 0xc0045006) { v->ch = *a = MIN(MAX(*a, 1), 8); return 0; }
-    if (c == 0xc0045005) { if (*a == 8 || *a == 0x1000 || *a == 0x10) v->bytes = *a == 8 ? 1 : *a == 0x10 ? 2 : 4; *a = v->bytes == 1 ? 8 : v->bytes == 2 ? 0x10 : 0x1000; return 0; }      // 8, 16 or 32 bit
-    if (c == 0x8004500b) { *a = 0x1018; return 0; } if (c == 0xc0045004) { *a = 1024 * fr; return 0; } if (c == 0xc004500a) return 0; if (c == 0x80045017) { *a = (v->w - v->r) * fr; return 0; }
-    if (c == 0x8010500c) { a[0] = room(v) / 1024; a[1] = VLEN / 1024; a[2] = 1024 * fr; a[3] = room(v) * fr; return 0; } return -EINVAL;
+    if (c == 0xc0045005) { if (*a == 8 || *a == 0x1000 || *a == 0x8000 || *a == 0x10) { v->bytes = *a == 8 ? 1 : *a == 0x10 ? 2 : 4; v->high = *a == 0x1000 ? 3 : *a == 0x8000 ? 2 : 1; } *a = v->bytes == 1 ? 8 : v->bytes == 2 ? 0x10 : v->high == 2 ? 0x8000 : 0x1000; return 0; }      // 8, 16, 24 in 32, or 32 bit
+    if (c == 0x8004500b) { *a = 0x9018; return 0; } if (c == 0xc0045004) { *a = 1024 * fr; return 0; } if (c == 0xc004500a) { u64 z = (u64)MIN(*a >> 16, 1024) << MIN(*a & 63, 20); v->lim = MIN(MAX(z / fr, PER * 6), VLEN); return 0; } if (c == 0x80045017) { *a = (v->w - v->r) * fr; return 0; }
+    if (c == 0x8010500c) { a[0] = room(v) / 1024; a[1] = v->lim / 1024; a[2] = 1024 * fr; a[3] = room(v) * fr; return 0; } return -EINVAL;
 }
 static s64 vol_read(struct file *f, void *b, u64 n, s64 *pos) { (void)f; char t[80]; u64 l = snprintf(t, 80, "volume %d\nmuted %d\noutput %s\n", volume, muted, phones ? "headphones" : "speakers"), k = (u64)*pos < l ? MIN(n, l - *pos) : 0; memcpy(b, t + (k ? *pos : 0), k); *pos += k; return k; }
 static s64 vol_write(struct file *f, const void *b, u64 n, s64 *pos) { (void)f; (void)pos; char t[32]; if (n > 31) return -EINVAL; memcpy(t, b, n); t[n] = 0; char *p = strchr(t, ' '); if (!p || p[1] < '0' || p[1] > '9') return -EINVAL; int v = 0; for (p++; *p >= '0' && *p <= '9' && v < 1000; p++) v = v * 10 + *p - '0'; if (!strncmp(t, "volume ", 7)) volume = MIN(v, 100); else if (!strncmp(t, "muted ", 6)) muted = v; else return -EINVAL; return n; }
