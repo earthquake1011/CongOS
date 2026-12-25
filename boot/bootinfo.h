@@ -12,4 +12,5 @@ struct bootinfo {
     unsigned long long initrd, initrd_size;
     unsigned long long kphys, ksize;
     unsigned long long map_top;                  // direct map covers [0, map_top)
+    unsigned int gen;                            // 0 from the loader, 1 from another CongOS kernel (kernel/handover.c)
 };

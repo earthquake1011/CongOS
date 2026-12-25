@@ -373,6 +373,7 @@ static s64 sys(struct regs *r) {
     case 157: return sys_prctl(a, b, c, d, e);
     case 158: if (a == 0x1002) { if (b >= USER_TOP) return -EPERM; wrmsr(0xc0000100, b); return 0; } if (a == 0x1001) { if (b >= USER_TOP) return -EPERM; wrmsr(0xc0000102, b); return 0; } if (a == 0x1003) { U(b, 8, true); *(u64 *)b = rdmsr(0xc0000100); return 0; } return -EINVAL;
     case 169: if (!has_cap(ns0.user, CAP_SYS_BOOT)) return -EPERM; if (c == 0x4321fedc || c == 0x1234567) fs_sync(); if (c == 0x4321fedc) power_off(); if (c == 0x1234567) power_reset(); if (c == 0xd000fce2) return power_sleep(); return 0;
+    case 320: return has_cap(ns0.user, CAP_SYS_BOOT) ? sys_handover(a, b) : -EPERM;      // like kexec_file_load, but it starts at once
     case 202: return do_futex((void *)a, b, c, d, (void *)e, f);
     case 218: t->clear_tid = a; return pid_num(t->tid);
     case 273: t->robust = a; return 0;

@@ -50,6 +50,7 @@ int vsnprintf(char *out, size_t cap, const char *f, va_list ap) {
 }
 int snprintf(char *b, size_t n, const char *f, ...) { va_list a; va_start(a, f); int r = vsnprintf(b, n, f, a); va_end(a); return r; }
 #include "font.h"
+extern int generation; void power_reset(void);
 char klog[65536]; u32 klog_len; u32 *con_fb, con_w, con_h, con_pitch; bool in_vm;
 static void glyph(u32 x, u32 y, int k, char c, u32 col) { if (c < 32 || c > 126) return; for (int j = 0; j < 16 * k; j++) for (int i = 0; i < 8 * k; i++) if (font8x16[c - 32][j / k] >> (7 - i / k) & 1) con_fb[(y + j) * con_pitch + x + i] = col; }
 void con_show(const char *title) {                                  // a plain screen with the end of the log, meant to be photographed
@@ -71,7 +72,8 @@ void panic(const char *f, ...) {
     __asm__ volatile("cli");
     char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a);
     kprintf("\nPANIC: %s\n", b);
-    con_show("CongOS stopped. Please photograph this screen.");
+    con_show(generation ? "The changed CongOS stopped. The built-in one starts in 30 seconds." : "CongOS stopped. Please photograph this screen.");
+    if (generation) { for (int i = 0; i < (in_vm ? 1000 : 30000); i++) udelay(1000); power_reset(); }
     if (in_vm) outb(0xf4, 1);         // in a VM started by tools/test.sh this ends the run
     for (;;) __asm__ volatile("hlt");
 }

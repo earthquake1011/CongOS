@@ -43,7 +43,7 @@ extern struct node *root;
 void vfs_init(void *tar, u64 size);
 struct node *node_new(struct node *dir, const char *name, u32 mode);
 struct node *node_find(struct node *dir, const char *name);
-void node_get(struct node *); void node_put(struct node *);
+void node_get(struct node *); void node_put(struct node *); struct bootinfo; void handover_init(struct bootinfo *); s64 sys_handover(int kernel_fd, int initrd_fd); extern int generation;
 struct node *path_lookup(struct node *base, const char *path, bool follow);   // returns a reference or ERR
 struct node *link_target(struct node *);
 struct node *path_parent(struct node *base, const char *path, char *last);
