@@ -25,8 +25,10 @@ struct node *node_find(struct node *d, const char *name) {
     for (struct node *c = d->child; c; c = c->next) if (!strcmp(c->name, name)) { c->refs++; return c; }
     return 0;
 }
+static struct node *top(void) { return cur && PROC && PROC->fs ? PROC->fs->root : root; }                 // what "/" means to the caller, see chroot
+static bool under(struct node *n, struct node *t) { for (; n; n = n->parent) if (n == t) return true; return false; }
 static struct node *walk(struct node *base, const char *p, bool follow, char *last, int depth) {
-    struct node *n = *p == '/' || !base ? root : base; node_get(n);
+    struct node *n = *p == '/' || !base ? top() : base; node_get(n);
     char part[256];
     for (;;) {
         while (*p == '/') p++;
@@ -37,7 +39,7 @@ static struct node *walk(struct node *base, const char *p, bool follow, char *la
         if (last && !*rest) { strlcpy(last, part, 256); return n; }
         struct node *c;
         if (!strcmp(part, ".")) continue;
-        if (!strcmp(part, "..")) { c = n->parent ? n->parent : n; node_get(c); }
+        if (!strcmp(part, "..")) { struct node *t = top(); c = n->parent && n != t ? n->parent : n; if (t != root && !under(c, t)) { node_put(n); return ERR(ENOENT); } node_get(c); }     // nobody climbs out of a chroot, wherever they started
         else if (!(c = node_find(n, part))) { node_put(n); return ERR(ENOENT); }
         if ((c->mode & S_MT) == S_LNK && (*rest || follow)) {
             if (depth > 16) { node_put(c); node_put(n); return ERR(ELOOP); }
@@ -52,8 +54,8 @@ static struct node *walk(struct node *base, const char *p, bool follow, char *la
 struct node *path_lookup(struct node *b, const char *p, bool follow) { return *p ? walk(b, p, follow, 0, 0) : ERR(ENOENT); }
 struct node *path_parent(struct node *b, const char *p, char *last) { return *p ? walk(b, p, true, last, 0) : ERR(ENOENT); }
 int node_path(struct node *n, char *b, int cap) {
-    char t[1024]; int o = sizeof t - 1; t[o] = 0;
-    for (; n->parent; n = n->parent) { int l = strlen(n->name); if (o < l + 1) return -ENAMETOOLONG; o -= l; memcpy(t + o, n->name, l); t[--o] = '/'; }
+    char t[1024]; int o = sizeof t - 1; t[o] = 0; struct node *up = top(); if (!under(n, up)) { strlcpy(b, "(unreachable)", MAX(cap, 0)); return cap < 14 ? -ERANGE : 13; }
+    for (; n != up && n->parent; n = n->parent) { int l = strlen(n->name); if (o < l + 1) return -ENAMETOOLONG; o -= l; memcpy(t + o, n->name, l); t[--o] = '/'; }
     if (!t[o]) t[--o] = '/';
     int l = sizeof t - 1 - o; if (l + 1 > cap) return -ERANGE;
     memcpy(b, t + o, l + 1); return l;
@@ -105,7 +107,7 @@ void node_truncate(struct node *n, u64 size) {
     n->size = size; n->mtime = wall_ns(); fs_dirty(n);
 }
 static s64 reg_read(struct file *f, void *b, u64 n, s64 *pos) { s64 r = node_read(f->node, b, n, *pos); if (r > 0) *pos += r; return r; }
-static s64 reg_write(struct file *f, const void *b, u64 n, s64 *pos) { if (f->flags & O_APPEND) *pos = f->node->size; s64 r = node_write(f->node, b, n, *pos); if (r > 0) *pos += r; return r; }
+static s64 reg_write(struct file *f, const void *b, u64 n, s64 *pos) { if (f->flags & O_APPEND) *pos = f->node->size; u32 s = f->node->rdev; if (s && (s & 0x18 || (s & 4 && *pos + n > f->node->size))) return -EPERM; s64 r = node_write(f->node, b, n, *pos); if (r > 0) *pos += r; return r; }
 static const struct fops reg_ops = {.read = reg_read, .write = reg_write}, dir_ops = {0};
 const struct fops *reg_fops(void) { return &reg_ops; }
 

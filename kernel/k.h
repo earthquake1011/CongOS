@@ -82,8 +82,9 @@ void time_init(void); u64 now_ns(void); u64 wall_ns(void); void udelay(u64 us); 
 extern u64 tsc_khz;
 
 // sched.c
-struct proc;
+struct proc; struct filter;
 struct waitq { struct thread *head; };
+struct cred { u64 eff, perm, inh, bound; bool nnp; };        // capabilities; nnp = no_new_privs
 struct thread {
     u64 krsp;                             // must stay first: used by switch_to
     u64 kstack; struct thread *next;      // run queue or wait queue link
@@ -93,6 +94,7 @@ struct thread {
     u64 fs_base, gs_base; void *fpu; struct regs *uregs;
     u64 sigmask, sigpend, saved_mask; bool restore_mask; u64 clear_tid, robust; u64 alt_sp, alt_size; u32 alt_flags;
     u64 futex_key, futex_obj; u64 utime; char name[16];
+    struct cred cred; struct filter *sec; // what this thread may do, see sandbox.c
     void (*fn)(void *); void *arg;
 };
 enum { T_RUN, T_BLOCK, T_DEAD };
