@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive CongOS in a headless VM. Steps: key:<qemu-key>  type:<text>  move:<x>,<y>  click[:button]  dbl  down  up  wait:<s>  shot:<name>
+"""Drive CongOS in a headless VM. Steps: key:<qemu-key>  type:<text>  move:<x>,<y>  click[:button]  wheel:<n>  dbl  down  up  wait:<s>  shot:<name>
 Screenshots go to build/shots/<name>.png, the serial log to build/<TAG>-serial.txt."""
 import os, socket, subprocess, sys, time, shutil
 from PIL import Image
@@ -49,6 +49,8 @@ for a in sys.argv[1:]:
     elif op == 'type':
         for c in v.replace('\\n', '\n'): key(names.get(c) or ('shift-' + shift[c] if c in shift else 'shift-' + c.lower() if c.isupper() else c))
     elif op == 'move': move(*map(int, v.split(',')))
+    elif op == 'wheel':                                              # 3: three notches up, -3: down
+        for _ in range(abs(int(v))): cmd(f'mouse_move 0 0 {1 if int(v) > 0 else -1}'); time.sleep(.03)
     elif op == 'click': btn(int(v or 1)); btn(0)
     elif op == 'dbl': btn(1); btn(0); btn(1); btn(0)
     elif op == 'down': btn(1)

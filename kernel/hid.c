@@ -49,7 +49,7 @@ static void touch(struct hid *h, int n, int x, int y, bool click) { // n fingers
         if (n == 1 && h->again && !h->drag && !h->btn && h->travel > 12) { input_event(1, 0x110, 1); input_event(0, 0, 0); h->drag = true; }      // tap, then touch again and move: drags, for example to select text
         if (n > 1 && (h->btn || h->drag)) { dx *= n; dy *= n; }     // one finger holds the button, another moves: the mean goes only part of the way
         if ((n == 1 || h->btn || h->drag) && (h->travel > 6 || t - h->down > 150000000)) { if (dx) input_event(2, 0, dx); if (dy) input_event(2, 1, dy); sync = dx || dy; }
-        else if (n == 2) { h->sy -= dy; while (h->sy >= 24) { input_event(2, 8, 1); h->sy -= 24; sync = true; } while (h->sy <= -24) { input_event(2, 8, -1); h->sy += 24; sync = true; } }
+        else if (n == 2) { h->sy += dy; while (h->sy >= 24) { input_event(2, 8, 1); h->sy -= 24; sync = true; } while (h->sy <= -24) { input_event(2, 8, -1); h->sy += 24; sync = true; } }      // the page follows the fingers
     }
     if (click) h->travel = 1000;                                    // a pressed button is not also a tap
     h->lx = x; h->ly = y; h->lc = n;
@@ -66,7 +66,7 @@ void hid_report(struct hid *h, const u8 *d, int len) {
         else if (pr && f->slot && f->slot <= 8) { pad = true; int s = f->slot - 1; if (f->page == 13 && f->usage == 0x42) tip[s] = v; if (f->page == 1 && f->usage == 0x30) px[s] = v; if (f->page == 1 && f->usage == 0x31) py[s] = v; }
         else if (f->page == 9 && f->usage && f->usage <= 5) { if (pr) click |= v; else { ms = true; btn |= !!v << (f->usage - 1); } }
         else if (!pr && f->page == 1 && f->usage >= 0x30 && f->usage <= 0x38) {
-            if (f->usage == 0x38) { if (v) { input_event(2, 8, -v); sync = true; } } else if (f->usage < 0x32) { if (f->flags & 4) { if (v) { input_event(2, f->usage - 0x30, v); sync = true; } } else { input_event(3, f->usage - 0x30, (s64)(v - f->lmin) * 32767 / MAX(f->lmax - f->lmin, 1)); sync = true; } }
+            if (f->usage == 0x38) { if (v) { input_event(2, 8, v); sync = true; } } else if (f->usage < 0x32) { if (f->flags & 4) { if (v) { input_event(2, f->usage - 0x30, v); sync = true; } } else { input_event(3, f->usage - 0x30, (s64)(v - f->lmin) * 32767 / MAX(f->lmax - f->lmin, 1)); sync = true; } }
         }
     }
     if (pad) { int n = 0, x = 0, y = 0; for (int i = 0; i < 8; i++) if (tip[i]) { n++; x += px[i]; y += py[i]; } int k = MAX(h->maxx, 1); if (n) { x = (s64)x * 1200 / n / k; y = (s64)y * 1200 / n / k; } touch(h, n, n ? x : h->lx, n ? y : h->ly, click); return; }
