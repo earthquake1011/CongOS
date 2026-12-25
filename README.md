@@ -39,7 +39,7 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
 
 ## On a laptop
 
-`tools/install-partition.sh --dry-run` shows what an installation next to an existing Linux would do; with `sudo` and no option it does it, and `--remove` undoes it. It creates one file for CongOS, signs the kernel for Secure Boot and adds a GRUB entry. No partition is changed. **Not yet tried on real hardware; back up your data first.**
+`sudo tools/install-partition.sh --check` shows what an installation next to Windows and Linux would do; without `--check` it does it, and `--remove` undoes it. It cuts 20 GB from the end of an NTFS partition named DATA, gives CongOS its own partition there, signs it for Secure Boot and puts it first in the computer's boot list. Back up first. CongOS never writes outside its own partition. The script is in Vietnamese. It has been tested in a virtual machine only.
 
 ## Layout
 
