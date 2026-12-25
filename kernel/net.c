@@ -177,8 +177,9 @@ s64 inet_syscall(int nr, struct regs *r, struct file *f) {
     case 46: case 47: if (!user_ok((void *)b, 56, true)) return -EFAULT; { struct msg m; memcpy(&m, (void *)b, 56); struct iov few[8], *v = iov_copy((u64)m.iov, m.n, few); if (IS_ERR(v)) return (s64)v; m.iov = v; e = in_msg(f, &m, (struct msg *)b, nr == 46, c); iov_free(v, few); return e; }
     case 48: if (s->type == 1 && s->state < ESTAB) return -ENOTCONN; if (b != 1) s->shutr = true; if (b) { s->shutw = true; tcp_push(s); thread_wake(netth); } ev_wake(&s->q); return 0;
     case 51: return putsin(b, c, s->lip, s->lport); case 52: if (!s->rip) return -ENOTCONN; return putsin(b, c, s->rip, s->rport);
-    case 54: { int v = 0; if (d && user_ok((void *)d, 4, false)) v = *(int *)d; if (b == 6 && c == 1) { s->nodelay = v; tcp_push(s); } if (b == 1 && c == 2) s->reuse = v; return 0; }
-    case 55: { if (!user_ok((void *)r->r8, 4, true) || *(u32 *)r->r8 < 4 || !user_ok((void *)d, 4, true)) return -EFAULT; int v = 0; if (b == 1) { if (c == 4) { v = s->err; s->err = 0; } if (c == 3) v = s->type; if (c == 7) v = TXB; if (c == 8) v = RXB; if (c == 2) v = s->reuse; if (c == 30) v = s->state == LISTEN; } if (b == 6 && c == 1) v = s->nodelay; if (b == 6 && c == 2) v = s->mss; *(int *)d = v; *(u32 *)r->r8 = 4; return 0; }
+    // options of UDP (17) are all about many packets in one call: a program that is told yes sends them in one piece, and they would be lost
+    case 54: if (b == 17) return -ENOPROTOOPT; { int v = 0; if (d && user_ok((void *)d, 4, false)) v = *(int *)d; if (b == 6 && c == 1) { s->nodelay = v; tcp_push(s); } if (b == 1 && c == 2) s->reuse = v; return 0; }
+    case 55: if (b == 17) return -ENOPROTOOPT; { if (!user_ok((void *)r->r8, 4, true) || *(u32 *)r->r8 < 4 || !user_ok((void *)d, 4, true)) return -EFAULT; int v = 0; if (b == 1) { if (c == 4) { v = s->err; s->err = 0; } if (c == 3) v = s->type; if (c == 7) v = TXB; if (c == 8) v = RXB; if (c == 2) v = s->reuse; if (c == 30) v = s->state == LISTEN; } if (b == 6 && c == 1) v = s->nodelay; if (b == 6 && c == 2) v = s->mss; *(int *)d = v; *(u32 *)r->r8 = 4; return 0; }
     }
     return -EOPNOTSUPP;
 }
