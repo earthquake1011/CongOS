@@ -44,11 +44,11 @@ static u32 rx_take(struct ring *q, u8 *out) {                        // copies o
 // Commands to the chip's processor. The answer lands in reply[] (header included); returns its length, or 0 on failure.
 enum { C_ADDR = 1, C_START = 2, C_PATCH_ADDR = 5, C_PATCH_DONE = 7, C_LOCK = 0x10, C_CAPS = 0x8a, C_CONFIG = 0xca, C_EXT = 0xed, HDR = 36, X_TEMP = 0x2c };
 static u8 reply[RXLEN], seq; static u32 reply_len;
-static u8 frame[RXLEN]; static bool scan_done;
+static u8 frame[RXLEN]; static bool scan_done; static u8 scanned;
 static void network(const u8 *b, u32 len);
 static bool take(struct ring *q, u8 s) {                             // handles what one ring holds; true once the answer to command s is in reply[]
     u32 l; while ((l = rx_take(q, frame))) { if (l < 24) continue; u32 w = *(u32 *)frame, type = w >> 27; if (type == 7 && (w >> 16 & 15) == 1) type = 8;
-        if (type == 2 || type == 8) network(frame, l); else if (type == 7 && l > 32) { if (frame[28] == 0x0d) scan_done = true; else if (s && frame[29] == s) { memcpy(reply, frame, l); reply_len = l; return true; } } }
+        if (type == 2 || type == 8) network(frame, l); else if (type == 7 && l > 32) { if (frame[28] == 0x0d) { scan_done = true; scanned = l > HDR + 4 ? frame[HDR + 4] : 0; } else if (s && frame[29] == s) { memcpy(reply, frame, l); reply_len = l; return true; } } }
     return false;
 }
 static u32 mcu(u8 id, u8 ext, u8 query, const void *req, u32 n, bool answer) {
@@ -151,13 +151,13 @@ static bool radio(void) {                                            // receiver
     step = "interface"; struct { u8 omac, band; u16 z; u16 tag, len; u8 active, link, addr[6]; } v = { .len = 12, .active = 1 }; memcpy(v.addr, mac, 6); if (!uni(1, &v, sizeof v)) return false;
     struct { u8 idx, z[3]; u16 tag, len; u8 active, omac, hw, band; u32 type; u8 state, wmm, id[6]; u16 bmc, bcn; u8 dtim, mode; u16 sta, basic; u8 ext, link; } b = { .len = 32, .active = 1, .type = 0x10001, .state = 1, .bmc = 19, .sta = 19 }; return uni(2, &b, sizeof b);
 }
-static bool scan(void) {                                             // passive: only listens for the beacons access points send about ten times a second
+static bool scan(u8 round) {                                         // passive: only listens. The chip stays about 95 ms on a channel and beacons come every 102 ms, so one round can miss some
     struct ssid { u32 len; u8 s[32]; } __attribute__((packed));
     static struct __attribute__((packed)) { u8 seq, bss, type, ssid_type, nssid, probes, func, ver; struct ssid s[4]; u16 delay, dwell, timeout; u8 ch_type, nch; u8 ch[32][2]; u16 ies_len; u8 ies[600]; u8 next, next_ssid; u16 min_dwell; u8 ext[32][2]; struct ssid es[6]; u8 bssid[6], rnd[6], pad[63], type_ext; } q;
-    _Static_assert(sizeof q == 1186, "scan request layout"); memset(&q, 0, sizeof q); q.seq = 1; q.ssid_type = 1; q.func = 1 << 5; q.ver = 1; q.ch_type = 4; q.nch = 32; q.next = 6; memset(q.bssid, 0xff, 6);
+    _Static_assert(sizeof q == 1186, "scan request layout"); memset(&q, 0, sizeof q); q.seq = round; q.ssid_type = 1; q.func = 1 << 5; q.ver = 1; q.ch_type = 4; q.nch = 32; q.next = 6; memset(q.bssid, 0xff, 6);
     for (int i = 0; i < 38; i++) { u8 *c = i < 32 ? q.ch[i] : q.ext[i - 32]; c[0] = i < 13 ? 1 : 2; c[1] = channel(i); }
-    step = "scan"; nnets = 0; scan_done = false; if (!mcu(3, 0, 1, &q, sizeof q, false)) return false;
-    for (u64 end = now_ns() + 15000 * MS; !scan_done; sleep_ns(MS)) { take(&ev0, 0); take(&ev1, 0); take(&data, 0); if (now_ns() > end) return false; } take(&data, 0); return true;
+    step = "scan"; scan_done = false; if (!mcu(3, 0, 1, &q, sizeof q, false)) return false;
+    for (u64 end = now_ns() + 15000 * MS; !scan_done; sleep_ns(MS)) { take(&ev0, 0); take(&ev1, 0); take(&data, 0); if (now_ns() > end) return false; } take(&data, 0); kprintf("wifi: round %u: %u channels, %d networks so far\n", round, scanned, nnets); return true;
 }
 static void list(void) {
     for (int i = 1; i < nnets; i++) for (int k = i; k > 0 && nets[k].dbm > nets[k - 1].dbm; k--) { struct bss t = nets[k]; nets[k] = nets[k - 1]; nets[k - 1] = t; }
@@ -167,7 +167,7 @@ static void bring_up(void) {
     u64 t = now_ns(); if (!start()) { kprintf("wifi: stopped at: %s (status %x, dma %x, sent %u/%u, taken %u/%u)\n", step, rr(MISC), rr(GLO), cmd.at, cmd.n ? rr(cmd.reg + 12) : 0, load.at, load.n ? rr(load.reg + 12) : 0); clr(GLO, 5); own(false); return; }
     kprintf("wifi: firmware %s runs after %lu ms\n", version, (now_ns() - t) / MS); caps();
     u8 q[8] = { 0 }; u32 l = mcu(C_EXT, X_TEMP, 1, q, 8, true); if (l >= HDR + 8) kprintf("wifi: chip temperature %u C\n", *(u32 *)(reply + HDR + 4)); else kprintf("wifi: no temperature\n");
-    step = "address"; static const u8 none[6]; t = now_ns(); bool ok = memcmp(mac, none, 6) && radio() && scan(); if (ok) kprintf("wifi: heard %d networks in %lu ms\n", nnets, (now_ns() - t) / MS); else kprintf("wifi: stopped at: %s, after %lu ms, %d networks\n", step, (now_ns() - t) / MS, nnets);
+    step = "address"; static const u8 none[6]; t = now_ns(); bool ok = memcmp(mac, none, 6) && radio() && scan(1) && scan(2); if (ok) kprintf("wifi: heard %d networks in %lu ms\n", nnets, (now_ns() - t) / MS); else kprintf("wifi: stopped at: %s, after %lu ms, %d networks\n", step, (now_ns() - t) / MS, nnets);
     list(); if (!ok) clr(GLO, 5); own(false);                        // hand the chip back to its firmware, which lets it rest
 }
 #ifndef WIFI_TEST
