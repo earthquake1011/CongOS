@@ -1,6 +1,6 @@
 #include "os.h"
 #include "blk.h"
-void clock_local(void); void i2c_init(void); void tree_init(void); void guard_init(void); void procfs_init(void);
+void power_init(void); void clock_local(void); void i2c_init(void); void tree_init(void); void guard_init(void); void procfs_init(void);
 void proc_cpu_init(void); void pci_init(void); void usb_init(void); void net_init(void); void e1000_init(void); void virtio_init(void); void hostclip_init(void);
 void sched_init_cpu(void);
 static struct waitq pq[2]; static volatile int turn; static volatile bool done;
@@ -49,7 +49,7 @@ void kmain(struct bootinfo *bi) {
     traps_early(); handover_init(bi); if (bi->fb_phys && bi->fb_phys + bi->fb_size <= bi->map_top) { con_fb = P2V(bi->fb_phys); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; if (generation) con_start(); }     // through the direct map for now
     kprintf("CongOS kernel\n");
     STEP(mm_init(bi)); STEP(intr_init()); STEP(sched_init_cpu()); STEP(acpi_init(bi->rsdp)); STEP(time_init()); STEP(proc_cpu_init()); STEP(smp_init()); { u32 on = 0; for (u32 i = 0; i < ncpu; i++) on += cpus[i].online; kprintf("smp: %u of %u processors run\n", on, ncpu); }
-    STEP(vfs_init(P2V(bi->initrd), bi->initrd_size)); pty_init(); event_init(); fb_init(bi); if (bi->fb_phys) { con_fb = mmio_map(bi->fb_phys, (u64)bi->fb_pitch * bi->fb_h * 4, true); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; } STEP(input_init()); STEP(pci_init()); STEP(usb_init()); STEP(net_init()); STEP(e1000_init()); STEP(virtio_init()); STEP(hostclip_init()); STEP(nvme_init()); STEP(wifi_init()); STEP(hda_init()); STEP(tree_init()); STEP(procfs_init()); STEP(guard_init());
+    STEP(vfs_init(P2V(bi->initrd), bi->initrd_size)); pty_init(); event_init(); fb_init(bi); if (bi->fb_phys) { con_fb = mmio_map(bi->fb_phys, (u64)bi->fb_pitch * bi->fb_h * 4, true); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; } STEP(input_init()); STEP(pci_init()); STEP(usb_init()); STEP(net_init()); STEP(e1000_init()); STEP(virtio_init()); STEP(hostclip_init()); STEP(nvme_init()); STEP(wifi_init()); STEP(hda_init()); STEP(tree_init()); STEP(procfs_init()); STEP(guard_init()); STEP(power_init());
     kprintf("mem: %lu MiB total, %lu MiB free; tsc %lu MHz; wall %lu\n", mem_total >> 20, mem_free >> 20, tsc_khz / 1000, wall_ns() / 1000000000);
     kprintf("fb: %ux%u pitch %u at %lx; initrd %lu KiB\n", bi->fb_w, bi->fb_h, bi->fb_pitch, (u64)bi->fb_phys, (u64)bi->initrd_size >> 10);
     thread_ready(thread_new("start", start, 0));
