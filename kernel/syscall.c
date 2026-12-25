@@ -248,7 +248,8 @@ static s64 sys(struct regs *r) {
         if (sm) { U(sm, 8, false); t->saved_mask = t->sigmask; t->restore_mask = true; t->sigmask = *(u64 *)sm; }
         return r->rax == 271 ? do_poll((void *)a, b, dl) : ep_wait(a, (void *)b, c, dl);
     }
-    case 23: case 270: { u64 dl = 0; if (e) { U(e, 16, true); dl = r->rax == 23 ? ((u64 *)e)[0] * 1000000000 + ((u64 *)e)[1] * 1000 : ts_ns((u64 *)e); dl = dl ? now_ns() + dl : 1; } return do_select(a, (void *)b, (void *)c, (void *)d, dl); }
+    case 23: case 270: { u64 dl = 0; if (r->rax == 270 && f) { U(f, 16, false); u64 sm = *(volatile u64 *)f; if (sm) { U(sm, 8, false); t->saved_mask = t->sigmask; t->restore_mask = true; t->sigmask = *(u64 *)sm; } }      // the signals to let in while waiting
+        if (e) { U(e, 16, r->rax == 23); dl = r->rax == 23 ? ((u64 *)e)[0] * 1000000000 + ((u64 *)e)[1] * 1000 : ts_ns((u64 *)e); dl = dl ? now_ns() + dl : 1; } return do_select(a, (void *)b, (void *)c, (void *)d, dl); }
     case 8: { struct file *q = fd_get(a); if (!q) return -EBADF; if (!q->node || (q->node->mode & S_MT) == S_CHR) return -ESPIPE; s64 o = b + (c == 1 ? q->pos : c == 2 ? (s64)q->node->size : 0); if (c > 2 || o < 0) return -EINVAL; return q->pos = o; }
     case 9: mm_lock(p->mm); x = sys_mmap(a, b, c, d, e, f); mm_unlock(p->mm); return x;
     case 10: mm_lock(p->mm); x = vm_protect(p->mm, a, b, c); mm_unlock(p->mm); return x;

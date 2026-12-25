@@ -153,6 +153,7 @@ int main(int argc, char **argv) {
     OK(!mkdir("/tmp/d", 0755) && !rename("/tmp/a", "/tmp/d/b") && stat("/tmp/a", &s) == -ENOENT && rmdir("/tmp/d") == -39 && !symlink("d/b", "/tmp/l") && !stat("/tmp/l", &s) && s.size == 8194 && !unlink("/tmp/l") && !unlink("/tmp/d/b") && !rmdir("/tmp/d"));
     // signals: handler, EINTR, fault, default action
     sigaction(SIGUSR1, on_sig, 0); kill(getpid(), SIGUSR1); OK(got == SIGUSR1);
+    { u64 m = 1ull << (SIGCHLD - 1), none = 0, old; sigaction(SIGCHLD, on_sig, 0); SC(14, 0, &m, &old, 8, 0, 0); got = 0; int k = fork(); if (!k) exit(0); sleep_ms(30); struct { u64 *m, n; } sm = {&none, 8}; u64 ts[2] = {2, 0}; t = now_ns(); s64 r = SC(270, 0, 0, 0, 0, ts, &sm); OK(r == -EINTR && got == SIGCHLD && now_ns() - t < 1000000000); SC(14, 2, &old, 0, 8, 0, 0); waitpid(k, &st, 0); sigaction(SIGCHLD, 0, 0); }     // a blocked signal gets in while pselect waits; make -j needs it
     int me = getpid(); c = fork(); if (!c) { sleep_ms(20); kill(me, SIGUSR1); exit(0); } got = 0; u64 ts[2] = {5, 0}; OK(SC(35, ts, 0, 0, 0, 0, 0) == -EINTR && got == SIGUSR1); waitpid(c, 0, 0);
     c = fork(); if (!c) { SC(1, 1, 8, 1, 0, 0, 0); *(volatile int *)8 = 1; exit(0); } waitpid(c, &st, 0); OK((st & 127) == SIGSEGV);
     // threads and futexes
