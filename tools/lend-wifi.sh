@@ -11,4 +11,4 @@ trap back EXIT; trap 'exit 1' INT TERM HUP
 mkdir -p "$tmp/esp/EFI/BOOT"; cp "$here/build/congos.efi" "$tmp/esp/EFI/BOOT/BOOTX64.EFI"; cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"; modprobe vfio-pci
 echo "Mượn chip WiFi trong tối đa $t giây..."; [ -e $sys/driver ] && echo $dev > $sys/driver/unbind; echo vfio-pci > $sys/driver_override; echo $dev > /sys/bus/pci/drivers_probe
 timeout "$t" qemu-system-x86_64 -machine q35 -accel kvm -cpu host -m 2G -smp 4 -display none -no-reboot -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file="$tmp/vars.fd" \
-  -drive format=raw,snapshot=on,file=fat:"$tmp/esp" -device vfio-pci,host=$dev -net none -serial file:"$out" > "$tmp/qemu" 2>&1; { echo "--- qemu"; cat "$tmp/qemu"; } >> "$out"; grep -aE 'wifi|PANIC|vfio' "$out" | head
+  -drive format=raw,snapshot=on,file=fat:"$tmp/esp" -device vfio-pci,host=$dev -net none -serial file:"$out" > "$tmp/qemu" 2>&1; { echo "--- qemu"; cat "$tmp/qemu"; } >> "$out"; grep -aE 'wifi|PANIC|vfio' "$out" | head -n 80
