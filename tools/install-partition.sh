@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cài CongOS vào một phân vùng riêng, cắt từ cuối phân vùng NTFS "DATA", và thêm CongOS lên đầu bảng khởi động (F11).
+# Cài CongOS vào một phân vùng riêng, cắt từ cuối phân vùng NTFS "DATA", và thêm CongOS vào bảng khởi động (F11), ngay sau hệ đang tự chạy khi bật máy.
 #   sudo tools/install-partition.sh --check    chỉ kiểm tra và cho xem kế hoạch, không thay đổi gì
 #   sudo tools/install-partition.sh            cài; nếu đã cài thì chỉ cập nhật CongOS, giữ nguyên file bên trong
 #   sudo tools/install-partition.sh --remove   gỡ khỏi bảng khởi động (hỏi riêng trước khi xóa phân vùng CongOS)
@@ -35,9 +35,11 @@ $info"; bytes=$(( left * 512 )); [ $bytes -gt $(( min + spare * 1073741824 )) ] 
   echo "   $label là $src: $(( size / 2097152 )) GB, đang chứa khoảng $(( min / 1073741824 )) GB."; say "Chạy thử việc thu nhỏ (chưa ghi gì)"; ntfsresize --no-action --size $bytes "$src" 2>&1 | grep -vE '^ *[0-9.]+ percent' | tail -n 4; [ "${PIPESTATUS[0]}" = 0 ] || die "chạy thử không thành công, chưa có gì thay đổi"
 fi
 order=$(efibootmgr | sed -n 's/^BootOrder: //p')
+usual() { local d=${1%%,*} c; c=$(entry | head -1); [ -n "$c" ] && [ "$d" = "$c" ] && [ -f $keys/bootorder.before ] && d=$(cut -d, -f1 $keys/bootorder.before); echo "$d"; }      # what starts by itself today
+place() { echo "$1,$2,$3" | tr ',' '\n' | awk 'NF && !seen[$0]++' | paste -sd,; }                      # the usual one, CongOS, then the others
 say "Kế hoạch"
 [ -n "$own" ] || { echo "   1. Thu nhỏ $label từ $(( size / 2097152 )) GB còn $(( left / 2097152 )) GB. File bên trong giữ nguyên."; echo "   2. Tạo phân vùng CongOS $(( (size - left) / 2097152 )) GB ở chỗ vừa trống. Windows, Mint và các phân vùng khác không bị đụng tới."; }
-echo "   3. Chép CongOS vào $dir và ký cho Secure Boot."; echo "   4. Đưa CongOS lên đầu bảng khởi động. Thứ tự hiện tại: $order"; echo "      Vì đứng đầu, CongOS cũng sẽ tự chạy khi bật máy mà không bấm F11."
+echo "   3. Chép CongOS vào $dir và ký cho Secure Boot."; echo "   4. Thêm CongOS vào bảng khởi động F11, ngay sau $(efibootmgr | sed -n "s/^Boot$(usual "$order")\*\? \([^\t]*\).*/\1/p"). Bật máy không bấm F11 thì vẫn vào hệ đó như cũ."
 [ "$mode" = --check ] && { echo; echo "Chỉ kiểm tra: chưa thay đổi gì."; exit 0; }
 if [ -z "$own" ]; then echo; echo "   Bạn đã sao lưu dữ liệu quan trọng trong $label ra nơi khác chưa? Đừng tắt máy hay rút sạc trong lúc chạy."; read -rp "   Gõ CAT để bắt đầu: " a; [ "$a" = CAT ] || die "bạn chưa đồng ý, chưa có gì thay đổi"; fi
 must mkdir -p $keys; must chmod 700 $keys; [ -f $keys/bootorder.before ] || echo "$order" > $keys/bootorder.before
@@ -59,6 +61,6 @@ say "Chép và ký CongOS"
 if [ ! -f $keys/congos.key ]; then must openssl req -new -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=CongOS local signing key/" -keyout $keys/congos.key -out $keys/congos.pem -addext "extendedKeyUsage=codeSigning" -addext "basicConstraints=critical,CA:FALSE" 2> /dev/null; must openssl x509 -in $keys/congos.pem -outform DER -out $keys/congos.der; fi
 must mkdir -p "$dir"; must sbsign --key $keys/congos.key --cert $keys/congos.pem --output "$dir/new.efi" "$efi"; must cp $esp/EFI/ubuntu/shimx64.efi $esp/EFI/ubuntu/mmx64.efi "$dir/"; must mv "$dir/new.efi" "$dir/grubx64.efi"; sync      # shim always starts the file with this name
 if [ -z "$(entry)" ]; then say "Thêm vào bảng khởi động"; must efibootmgr -q -c -d "$disk" -p "$(sys "$espdev" partition)" -L CongOS -l '\EFI\congos\shimx64.efi'; fi
-b=$(entry | head -1); o=$(efibootmgr | sed -n 's/^BootOrder: //p'); must efibootmgr -q -o "$b$(echo ",$o" | sed "s/,$b//")"; efibootmgr | sed 's/^/   /' | cut -c1-70
+b=$(entry | head -1); must efibootmgr -q -o "$(place "$(usual "$order")" "$b" "$order")"; efibootmgr | sed 's/^/   /' | cut -c1-70
 if mokutil --sb-state 2>/dev/null | grep -q enabled && ! mokutil --test-key $keys/congos.der 2>/dev/null | grep -q 'already enrolled'; then say "Đăng ký khóa CongOS cho Secure Boot (một lần duy nhất)"; echo "   Đặt một mật khẩu tạm, nhập hai lần. Bạn sẽ cần nó ở lần khởi động tới."; must mokutil --import $keys/congos.der; mok=1; fi
 say "Xong"; echo "   Khởi động lại, bấm F11 và chọn CongOS."; [ "${mok:-}" ] && echo "   Lần đầu sẽ có màn hình xanh: chọn Enroll MOK > Continue > Yes > nhập mật khẩu tạm > Reboot, rồi vào lại CongOS."; echo "   Lần tới vào Windows, máy có thể tự kiểm tra ổ $label một lần: hãy để nó chạy xong."; exit 0
