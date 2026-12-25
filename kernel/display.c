@@ -12,6 +12,13 @@ static u64 tell(char *t, u64 cap) {
     u64 l = 0; for (u32 i = 0; i < 4; i++) { u32 o = i * OTG, h = i * HUBP, c = r(OTG_CONTROL + o); if (!(c & 1 << 16)) continue;      // a reader without a running screen may have no power: it is left alone
         u32 b = r(V_BLANK + o), p = r(POSITION + o); l += snprintf(t + l, cap - l, "screen %u\ntotal %u %u\nblank %u %u\nline %u\nstatus %x\nframe %u\npicture %x%08x\ninuse %x\npitch %u\ntiling %x\nflip %x\n", i, (r(H_TOTAL + o) & 0x7fff) + 1, (r(V_TOTAL + o) & 0x7fff) + 1, b & 0x7fff, b >> 16 & 0x7fff, p & 0x7fff, r(OTG_STATUS + o), r(FRAMES + o) & 0xffffff, r(ADDRESS_HIGH + h), r(ADDRESS + h), r(INUSE + h), (r(PITCH + h) & 0x3fff) + 1, r(TILING + h), r(FLIP + h)); if (l >= cap) return cap - 1; } return l; }
 static s64 di_read(struct file *f, void *b, u64 n, s64 *pos) { (void)f; char t[1100]; u64 l = tell(t, sizeof t), k = (u64)*pos < l ? MIN(n, l - *pos) : 0; memcpy(b, t + (k ? *pos : 0), k); *pos += k; return k; }
+// When the beam leaves the picture next, and the time between two pictures: worked out from the frame counter and the current line, so that programs can sleep until then. False without a known screen.
+bool display_beat(u64 *at, u64 *every) {
+    static u64 t0, per = 16666667; static u32 f0, l0, scr = ~0u; if (!R) return false; if (scr == ~0u) { for (u32 i = 0; i < 4; i++) if (r(OTG_CONTROL + i * OTG) & 1 << 16) { scr = i; break; } if (scr == ~0u) return false; }
+    u64 g = irq_save(); u32 o = scr * OTG, tot = (r(V_TOTAL + o) & 0x7fff) + 1, end = r(V_BLANK + o) & 0x7fff, f, l; do { f = r(FRAMES + o) & 0xffffff; l = r(POSITION + o) & 0x7fff; } while (f != (r(FRAMES + o) & 0xffffff)); u64 now = now_ns(); irq_restore(g);
+    if (tot < 100 || end >= tot || l >= tot) return false; u32 n = (f - f0) & 0xffffff; if (!t0 || n > 1 << 22) { t0 = now; f0 = f; l0 = l; } else if (n >= 60) { u64 p = (now - t0) * tot / ((u64)n * tot + l - l0); if (p > 4000000 && p < 50000000) per = p; }
+    *at = now + (end + tot - l - 1) % tot * per / tot + per / tot; *every = per; return true;
+}
 static const struct fops ops = {.read = di_read};
 void display_init(void) {
     for (int i = 0; i < npci; i++) { struct pci *p = &pcis[i]; if (p->vendor != 0x1002 || p->cls != 3) continue; bool known = p->device == 0x1636 || p->device == 0x164c || p->device == 0x1638; u64 a = pci_bar(p, 5, 0); kprintf("display: AMD %04x, registers at %lx%s\n", p->device, a, known ? "" : ", not a known chip"); if (!known || !a || R) continue;

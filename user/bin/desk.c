@@ -147,6 +147,10 @@ static void vol_set(int v, bool m) { if (vol < 0) return; char b[24]; v = CLAMP(
 static void vol_open(bool on) { if (on == vopen) return; vopen = on; vdrag = false; damage(pad(volp())); damage(panel()); }
 
 static struct { int k, step; u64 t; bool shown; } bye; static void bye_draw(surf *); static rect byer(void);
+// Pictures are put together shortly before the beam has left the screen and copied right behind it: nothing is torn, and what changes twice between two pictures is drawn once.
+static rect out[16]; static int nout, fbfd = -1; static u64 cost = 2000000;
+static void show(rect d) { for (int y = d.y; y < d.y + d.h; y++) { u32 *o = fb.px + (s64)y * fb.stride + d.x, *i = back.px + (s64)y * back.stride + d.x; if (bgr) memcpy(o, i, d.w * 4); else for (int x = 0; x < d.w; x++) o[x] = (i[x] & 0xff00ff00) | (i[x] >> 16 & 255) | (i[x] & 255) << 16; } }
+static u64 beat(void) { u64 v[2]; return fx.on || ioctl(fbfd, 0x46f0, v) < 0 ? 0 : v[0]; }           // 0: no known screen, draw at once
 static void compose(rect d) {
     surf s = surf_clip(back, d); cl *ord[64]; int n = 0; cl *act = active();
     for (cl *c = top; c && n < 64; c = c->below) if (c->mapped && !c->min) { ord[n++] = c; rect i = rect_and(d, (rect){c->r.x, c->r.y, MIN(c->r.w, c->s.w), MIN(c->r.h, c->s.h)}); if (i.w == d.w && i.h == d.h && (c->max || c->full || d.y + d.h <= c->r.y + c->r.h - RAD || (d.x >= c->r.x + RAD && d.x + d.w <= c->r.x + c->r.w - RAD))) goto covered; }   // nothing below is visible
@@ -173,7 +177,11 @@ covered:
     if (warn.pid && rect_and(pad(wr()), d).w) draw_warn(&s); if (bye.shown && rect_and(pad(byer()), d).w) bye_draw(&s);
     if (fx.on) return;                                               // the effect puts it on the screen
     draw_cursor(&s);
-    for (int y = d.y; y < d.y + d.h; y++) { u32 *o = fb.px + (s64)y * fb.stride + d.x, *i = back.px + (s64)y * back.stride + d.x; if (bgr) memcpy(o, i, d.w * 4); else for (int x = 0; x < d.w; x++) o[x] = (i[x] & 0xff00ff00) | (i[x] >> 16 & 255) | (i[x] & 255) << 16; }
+    if (nout < 16) out[nout++] = d; else out[15] = rect_or(out[15], d);
+}
+static u64 paint(void) {                                             // returns how long to wait before it is time, 0 when done
+    if (!ndmg) return 0; u64 t = now_ns(), at = beat(); if (at) { u64 lead = MIN(cost + cost / 4 + 500000, 12000000); if (at > t + lead) return at - t - lead; }
+    for (int i = 0; i < ndmg; i++) compose(dmg[i]); ndmg = 0; u64 e = now_ns(); cost = MAX(e - t, cost - cost / 16); if (at > e) { u64 w[2] = {0, at - e}; SC(35, w, 0, 0, 0, 0, 0); } for (int i = 0; i < nout; i++) show(out[i]); nout = 0; return 0;
 }
 static void send(cl *c, msg m) { if (c) { struct iovec v = {&m, sizeof m}; struct { void *n; u64 nl; void *i; u64 il; void *c; u64 cl; u64 fl; } h = {0, 0, &v, 1, 0, 0, 0}; SC(46, c->fd, &h, 0x4040, 0, 0, 0); } }   // never block on a stuck client, never die with one that is gone
 static void importance(cl *c, int nice) { if (!c) return; u32 cr[3] = {0}, l = 12; SC(55, c->fd, 1, 17, cr, &l, 0); if (cr[0] > 1) SC(141, 0, cr[0], nice, 0, 0, 0); }   // the window in front gets the processor before the others
@@ -333,17 +341,17 @@ static surf shared_wall(void) {                                       // the ico
 }
 int main(void) {
     u32 in[4]; int f = open("/dev/fb0", O_RDWR | O_CLOEXEC, 0); if (f < 0 || ioctl(f, 0x4600, in) < 0) { dprintf(2, "desk: no display\n"); sleep_ms(5000); return 1; }
-    W = in[0]; H = in[1]; bgr = in[3]; u32 *p = mmap(0, (u64)in[2] * H * 4, 3, 1, f, 0); fb = surf_wrap(p, W, H, in[2]); back = surf_new(W, H); wall = shared_wall(); glass = surf_new(W, H); fonts_init(); mx = W / 2; my = H / 2;
+    W = in[0]; H = in[1]; bgr = in[3]; u32 *p = mmap(0, (u64)in[2] * H * 4, 3, 1, f, 0); fb = surf_wrap(p, W, H, in[2]); fbfd = f; back = surf_new(W, H); wall = shared_wall(); glass = surf_new(W, H); fonts_init(); mx = W / 2; my = H / 2;
     inp = open("/dev/input/event0", O_RDWR | O_NONBLOCK | O_CLOEXEC, 0); lights(); int nfd = open("/dev/notice", O_RDONLY | O_CLOEXEC, 0); unlink("/run/desk"); lsock = SC(41, 1, 1 | O_CLOEXEC | O_NONBLOCK, 0, 0, 0, 0); struct { u16 f; char p[32]; } a = {1, "/run/desk"}; SC(49, lsock, &a, 14, 0, 0, 0); SC(50, lsock, 8, 0, 0, 0, 0);
-    mkdir("/root/Desktop", 0755); chdir("/root"); char wp[232]; conf_get("wallpaper", wp, sizeof wp); set_wall(wp); { char *t = read_file("/root/.config/recent", 0); for (char *l = t; l && *l && nrecent < 16;) { char *e = strchr(l, '\n'); if (e) *e = 0; strlcpy(recent[nrecent++], l, 300); if (!e) break; l = e + 1; } free(t); } u64 min = 0, frames = now_ns();
+    mkdir("/root/Desktop", 0755); chdir("/root"); char wp[232]; conf_get("wallpaper", wp, sizeof wp); set_wall(wp); { char on[8]; conf_get("boost", on, 8); int pw = open("/dev/power", O_WRONLY | O_CLOEXEC, 0); if (pw >= 0) { write(pw, *on == '1' ? "boost 1" : "boost 0", 7); close(pw); } } { char *t = read_file("/root/.config/recent", 0); for (char *l = t; l && *l && nrecent < 16;) { char *e = strchr(l, '\n'); if (e) *e = 0; strlcpy(recent[nrecent++], l, 300); if (!e) break; l = e + 1; } free(t); } u64 min = 0, frames = now_ns();
     fx.on = 1; for (;;) {
-        for (int i = 0; i < ndmg; i++) compose(dmg[i]);
-        if (ndmg && frames) { dprintf(2, "desk: %dx%d, first frame after %lu ms\n", W, H, now_ns() / 1000000); frames = 0; } ndmg = 0;
+        bool had = ndmg; u64 hold = paint();
+        if (had && !hold && frames) { dprintf(2, "desk: %dx%d, first frame after %lu ms\n", W, H, now_ns() / 1000000); frames = 0; }
         int fw = curtain(); if (bye.step) bye_step(); if (!base && now_ns() >= baseat) { baseat = now_ns() + 3000000000; char *a[] = {"files", "--desktop", 0}; launch(a); }
         struct pollfd pf[68] = {{inp, POLLIN, 0}, {lsock, POLLIN, 0}, {cpipe, POLLIN, 0}, {nfd, POLLIN, 0}}; cl *who[68]; int n = 4; for (cl *c = top; c && n < 68; c = c->below) { who[n] = c; pf[n++] = (struct pollfd){c->fd, POLLIN, 0}; }
         static u64 sat; static int tries; if (vol < 0 && tries < 10 && now_ns() >= sat) { sat = now_ns() + 1000000000; tries++; vol_look(); if (vol >= 0) { char b[8]; conf_get("volume", b, 8); if (*b) vol_set(strtol(b, 0, 10), false); } } if (vopen && vshow && now_ns() > vshow) vol_open(false);
         static u64 wat; static struct wifi wn; if (wlan != -2 && now_ns() >= wat) { wifi_look(&wn); int o = wlan; wlan = !wn.there ? -2 : !strcmp(wn.state, "connected") ? 1 : !strcmp(wn.state, "connecting") ? 5 : 0; if (wlan == 1) for (int i = 0; i < wn.n; i++) if (!strcmp(wn.net[i].name, wn.name)) wlan = wifi_bars(wn.net[i].dbm); if (o != wlan) damage(panel()); wat = now_ns() + (wlan > 0 && wlan < 5 ? 5000000000 : 1500000000); }
-        u64 s = wall_s(), nn = now_ns(); int most = ndmg ? 0 : fw >= 0 ? fw : bye.step ? 50 : !base ? 500 : vopen && vshow ? 200 : vol < 0 && tries < 10 ? 1000 : wlan >= 0 ? 1500 : 60050; poll(pf, n, fw >= 0 || ndmg || bye.step ? most : warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : MIN((int)(60 - s % 60) * 1000 + 50, most)); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
+        u64 s = wall_s(), nn = now_ns(); int most = ndmg && !hold ? 0 : fw >= 0 ? fw : bye.step ? 50 : !base ? 500 : vopen && vshow ? 200 : vol < 0 && tries < 10 ? 1000 : wlan >= 0 ? 1500 : 60050; if (hold && fw < 0) { u64 ts[2] = {0, hold}; SC(271, pf, n, ts, 0, 8, 0); } else poll(pf, n, fw >= 0 || ndmg || bye.step ? most : warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : MIN((int)(60 - s % 60) * 1000 + 50, most)); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
         if (wall_s() / 60 != min) { min = wall_s() / 60; damage(panel()); }
         if (pf[0].revents) input();
         if (pf[1].revents) { int c = SC(288, lsock, 0, 0, O_CLOEXEC | O_NONBLOCK, 0, 0); if (c >= 0) { cl *k = calloc(1, sizeof *k), **q = &top; k->fd = c; while (*q) q = &(*q)->below; *q = k; } }
