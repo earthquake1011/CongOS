@@ -79,12 +79,13 @@ static s64 dsp_write(struct file *f, const void *b, u64 n, s64 *pos) {
     return p == (const u8 *)b ? -EAGAIN : p - (const u8 *)b;
 }
 static int dsp_poll(struct file *f, struct pollent *e) { struct voice *v = f->priv; ev_add(&v->q, e); return room(v) >= v->lim / 8 ? POLLOUT : 0; }
+static void limit(struct voice *v) { if (v->span) v->lim = MIN(MAX(v->span / (v->ch * v->bytes), PER * 2), VLEN); }     // the size was asked for in bytes, and the format may still change: ALSA asks while it tries out 6 channels, then plays 2
 static s64 dsp_ioctl(struct file *f, u32 c, u64 arg) {
     struct voice *v = f->priv; u32 fr = v->ch * v->bytes, *a = (u32 *)arg; if (c == 0x5000) { v->r = v->w = v->frac = 0; v->go = false; return 0; } if (c == 0x5008) { start(v); return 0; }
     if (c == 0x5001) { v->dry = true; if (v->w != v->r) start(v); int r = EV_WAIT(&v->q, !v->go); v->dry = false; return r; } if (!user_ok(a, c == 0x8010500c ? 16 : 4, true)) return -EFAULT;
-    if (c == 0xc0045002) { v->rate = *a = MIN(MAX(*a, 4000), 192000); return 0; } if (c == 0xc0045003) { v->ch = *a ? 2 : 1; return 0; } if (c == 0xc0045006) { v->ch = *a = MIN(MAX(*a, 1), 8); return 0; }
-    if (c == 0xc0045005) { if (*a == 8 || *a == 0x1000 || *a == 0x8000 || *a == 0x10) { v->bytes = *a == 8 ? 1 : *a == 0x10 ? 2 : 4; v->high = *a == 0x1000 ? 3 : *a == 0x8000 ? 2 : 1; } *a = v->bytes == 1 ? 8 : v->bytes == 2 ? 0x10 : v->high == 2 ? 0x8000 : 0x1000; return 0; }      // 8, 16, 24 in 32, or 32 bit
-    if (c == 0x8004500b) { *a = 0x9018; return 0; } if (c == 0xc0045004) { *a = 1024 * fr; return 0; } if (c == 0xc004500a) { u64 z = (u64)MIN(*a >> 16, 1024) << MIN(*a & 63, 20); v->span = z; v->lim = MIN(MAX(z / fr, PER * 2), VLEN); return 0; }
+    if (c == 0xc0045002) { v->rate = *a = MIN(MAX(*a, 4000), 192000); return 0; } if (c == 0xc0045003) { v->ch = *a ? 2 : 1; limit(v); return 0; } if (c == 0xc0045006) { v->ch = *a = MIN(MAX(*a, 1), 8); limit(v); return 0; }
+    if (c == 0xc0045005) { if (*a == 8 || *a == 0x1000 || *a == 0x8000 || *a == 0x10) { v->bytes = *a == 8 ? 1 : *a == 0x10 ? 2 : 4; v->high = *a == 0x1000 ? 3 : *a == 0x8000 ? 2 : 1; limit(v); } *a = v->bytes == 1 ? 8 : v->bytes == 2 ? 0x10 : v->high == 2 ? 0x8000 : 0x1000; return 0; }      // 8, 16, 24 in 32, or 32 bit
+    if (c == 0x8004500b) { *a = 0x9018; return 0; } if (c == 0xc0045004) { *a = 1024 * fr; return 0; } if (c == 0xc004500a) { u64 z = (u64)MIN(*a >> 16, 1024) << MIN(*a & 63, 20); v->span = z; limit(v); return 0; }
     if (c == 0x8004500f) { *a = 0x1200; return 0; } if (c == 0x40045010) { v->hold = !(*a & 2); if (!v->hold && v->w != v->r) start(v); return 0; }          // it can be told when to begin, and knows its position
     if (c == 0x800c5012) { if (!user_ok(a, 12, true)) return -EFAULT; u64 done = (u64)v->r * fr; a[0] = done; a[1] = 1; a[2] = done % (v->span ? v->span : VLEN * fr); return 0; } if (c == 0x80045017) { *a = (v->w - v->r) * fr; return 0; }
     if (c == 0x8010500c) { a[0] = room(v) / 1024; a[1] = v->lim / 1024; a[2] = 1024 * fr; a[3] = room(v) * fr; return 0; } return -EINVAL;
