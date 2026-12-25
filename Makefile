@@ -20,5 +20,5 @@ $(B)/initrd.tar: $(UBIN) $(shell find rootfs) ; rm -rf $(B)/stage; cp -a rootfs 
 -include $(shell find $(B)/u -name '*.d' 2>/dev/null)
 $(B)/blob.o: boot/blob.S $(B)/kernel.elf $(B)/initrd.tar ; clang -target x86_64-unknown-windows -c $< -o $@
 $(B)/loader.o: boot/loader.c boot/efi.h boot/bootinfo.h ; clang -target x86_64-unknown-windows -std=gnu11 -O2 -ffreestanding -fshort-wchar -mno-red-zone -mno-stack-arg-probe -mgeneral-regs-only -Wall -c $< -o $@
-$(B)/congos.efi: $(B)/loader.o $(B)/blob.o ; lld-link /subsystem:efi_application /entry:efi_main /nodefaultlib /out:$@ $^
+$(B)/congos.efi: $(B)/loader.o $(B)/blob.o ; lld-link /include:sbat /subsystem:efi_application /entry:efi_main /nodefaultlib /out:$@ $^
 -include $(KOBJ:.o=.d)

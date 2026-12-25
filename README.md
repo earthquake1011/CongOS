@@ -39,7 +39,7 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
 
 ## On a laptop
 
-`tools/install-laptop.sh --dry-run` shows what an installation next to an existing Linux would do; with `sudo` and no option it does it, and `--remove` undoes it. It creates one file for CongOS, signs the kernel for Secure Boot and adds a GRUB entry. No partition is changed. **Not yet tried on real hardware; back up your data first.**
+`tools/install-partition.sh --dry-run` shows what an installation next to an existing Linux would do; with `sudo` and no option it does it, and `--remove` undoes it. It creates one file for CongOS, signs the kernel for Secure Boot and adds a GRUB entry. No partition is changed. **Not yet tried on real hardware; back up your data first.**
 
 ## Layout
 

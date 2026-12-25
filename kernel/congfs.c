@@ -197,11 +197,19 @@ static struct node *build(u32 id) {                                 // creates t
 }
 static bool probe(struct blk *b) { u8 *p = page_alloc(0); bool ok = false; if (b->blocks > 64 && !blk_rw(b, 0, 1, p, false) && good((void *)p, b->blocks)) { sup = *(struct cfs_super *)p; ok = !blk_rw(b, b->blocks - 1, 1, p, false) && !memcmp(p, &sup, sizeof sup); if (!ok) kprintf("congfs: %s: the two superblocks differ, not using it\n", b->name); } page_free(p, 0); return ok; }
 void ext4_allow(struct blk *); bool ext4_is(struct blk *);
+// A partition of its own. Requests are moved to its place on the disk and can never leave it; writes are allowed there only once a CongFS was recognised.
+struct part_dev { struct blk *d; u64 at; };
+static void part_submit(struct blk *b, struct bio *q) { struct part_dev *p = b->priv; if (q->block >= b->blocks || q->n > b->blocks - q->block) { bio_done(q, EIO); return; } q->b = p->d; q->block += p->at; p->d->submit(p->d, q); }
+static int part_flush(struct blk *b) { struct part_dev *p = b->priv; return p->d->flush(p->d); }
+static struct blk *partition(struct blk *d, u64 at, u64 blocks, u32 n) {
+    if (at >= d->blocks || blocks > d->blocks - at) return 0; struct blk *b = kzalloc(sizeof *b); struct part_dev *p = kzalloc(sizeof *p); if (!b || !p) return 0; *p = (struct part_dev){d, at}; b->blocks = blocks; b->submit = part_submit; b->flush = part_flush; b->priv = p; snprintf(b->name, sizeof b->name, "%s partition %u", d->name, n);
+    if (probe(b)) { nvme_allow(d, at, blocks); return b; } kfree(p); kfree(b); return 0;
+}
 static struct blk *locate(void) {
     static char why[200];
     for (struct blk *d = blks; d; d = d->next) {
         if (probe(d)) { nvme_allow(d, 0, d->blocks); return d; }
-        u8 *p = page_alloc(0), *t = page_alloc(2); if (!blk_rw(d, 0, 1, p, false) && !blk_rw(d, 0, 4, t, false)) for (int ss = 512; ss <= 4096; ss *= 8) { u8 *h = t + ss; if (memcmp(h, "EFI PART", 8)) continue; u64 lba = *(u64 *)(h + 72); u32 n = MIN(*(u32 *)(h + 80), 128), sz = *(u32 *)(h + 84); if (sz != 128 || lba * ss != 2ull * ss) break; u8 *tab = page_alloc(3); if (!blk_rw(d, 0, 8, tab, false)) for (u32 i = 0; i < n && 2 * ss + (i + 1) * 128 <= 32768; i++) { u64 *e = (void *)(tab + 2 * ss + i * 128); if (!e[0] || e[4] * ss % PAGE) continue; struct blk *m = ext4_image(d, e[4] * ss / PAGE, (e[5] - e[4] + 1) * ss / PAGE, "congos", "congos.img", why, sizeof why); if (m && probe(m)) { ext4_allow(m); page_free(tab, 3); page_free(p, 0); page_free(t, 2); return m; } } page_free(tab, 3); break; }
+        u8 *p = page_alloc(0), *t = page_alloc(2); if (!blk_rw(d, 0, 1, p, false) && !blk_rw(d, 0, 4, t, false)) for (int ss = 512; ss <= 4096; ss *= 8) { u8 *h = t + ss; if (memcmp(h, "EFI PART", 8)) continue; u64 lba = *(u64 *)(h + 72); u32 n = MIN(*(u32 *)(h + 80), 128), sz = *(u32 *)(h + 84); if (sz != 128 || lba * ss != 2ull * ss) break; u8 *tab = page_alloc(3); if (!blk_rw(d, 0, 8, tab, false)) for (u32 i = 0; i < n && 2 * ss + (i + 1) * 128 <= 32768; i++) { u64 *e = (void *)(tab + 2 * ss + i * 128); if (!e[0] || e[4] * ss % PAGE || e[5] < e[4]) continue; struct blk *own = partition(d, e[4] * ss / PAGE, (e[5] - e[4] + 1) * ss / PAGE, i + 1); if (own) { page_free(tab, 3); page_free(p, 0); page_free(t, 2); return own; } struct blk *m = ext4_image(d, e[4] * ss / PAGE, (e[5] - e[4] + 1) * ss / PAGE, "congos", "congos.img", why, sizeof why); if (m && probe(m)) { ext4_allow(m); page_free(tab, 3); page_free(p, 0); page_free(t, 2); return m; } } page_free(tab, 3); break; }
         page_free(p, 0); page_free(t, 2);
     }
     if (*why) kprintf("congfs: %s\n", why);

@@ -5,6 +5,9 @@
 extern u8 kernel_start[], kernel_end[], initrd_start[], initrd_end[];
 typedef struct { u8 id[16]; u16 type, mach; u32 ver; u64 entry, phoff, shoff; u32 flags; u16 ehsz, phsz, phnum; } ehdr;
 typedef struct { u32 type, flags; u64 off, va, pa, filesz, memsz, align; } phdr;
+// Read by shim, which starts nothing without it when Secure Boot is on: name and security generation of this program.
+__attribute__((section(".sbat"), used)) const char sbat[] = "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\ncongos,1,CongOS,congos,1,https://github.com/earthquake1011/CongOS\n";
+__attribute__((used)) int filled = 1;       // shim refuses a data section without contents, which is what the two variables below would make
 static efi_system *st;
 static efi_boot *bs;
 void *memset(void *d, int c, u64 n) { u8 *p = d; while (n--) *p++ = c; return d; }
