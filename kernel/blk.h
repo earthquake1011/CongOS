@@ -2,8 +2,9 @@
 #include "os.h"
 // Block devices work in 4 KiB blocks. A request covers up to BIO_MAX physically scattered pages.
 #define BIO_MAX 64
-struct blk; struct bio { struct blk *b; u64 block; u32 n; bool write; u64 pa[BIO_MAX]; int err; struct biow *w; };
-struct biow { int pending, err; struct thread *t; };                // completion counter shared by a group of requests
+struct blk; struct bio { struct blk *b; u64 block; u32 n; bool write; u64 pa[BIO_MAX]; int err; struct biow *w; void *own; };   // own: set for parts of a split request, see ext4.c
+struct biow { int pending, err; struct thread *t; struct bio *up; };
+                                                                    // biow: completion counter shared by a group of requests
 struct blk { char name[24]; u64 blocks; void (*submit)(struct blk *, struct bio *); int (*flush)(struct blk *); void *priv; struct blk *next; };
 extern struct blk *blks;
 void blk_add(struct blk *); void bio_submit(struct bio *, struct biow *); int bio_wait(struct biow *); void bio_done(struct bio *, int err);

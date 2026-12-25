@@ -3,7 +3,8 @@
 #include "blk.h"
 struct blk *blks;
 void blk_add(struct blk *b) { struct blk **p = &blks; while (*p) p = &(*p)->next; *p = b; }
-void bio_done(struct bio *b, int err) { struct biow *w = b->w; if (err) w->err = err; if (!--w->pending && w->t) thread_wake(w->t); }
+void part_done(struct bio *, int err);
+void bio_done(struct bio *b, int err) { if (b->own) { part_done(b, err); return; } struct biow *w = b->w; if (err) w->err = err; if (!--w->pending && w->t) thread_wake(w->t); }
 void bio_submit(struct bio *b, struct biow *w) { b->w = w; w->pending++; if (b->block + b->n > b->b->blocks || !b->n || b->n > BIO_MAX) { bio_done(b, EIO); return; } b->b->submit(b->b, b); }
 int bio_wait(struct biow *w) { u64 f = irq_save(); w->t = cur; while (w->pending) wait_on(0, 0); w->t = 0; irq_restore(f); return -w->err; }
 int blk_rw(struct blk *b, u64 block, u32 n, void *buf, bool write) {
@@ -14,7 +15,7 @@ int blk_rw(struct blk *b, u64 block, u32 n, void *buf, bool write) {
 #define QD 64u
 struct sqe { u32 cdw0, nsid; u64 rsv, mptr, prp1, prp2; u32 c10, c11, c12, c13, c14, c15; }; struct cqe { u32 dw0, rsv; u16 sqhd, sqid, cid, st; };
 struct queue { struct sqe *sq; struct cqe *cq; volatile u32 *sdb, *cdb; u32 tail, head; u8 phase; };
-struct nvme { struct blk b; volatile u8 *r; struct queue adm, io; struct bio *bios[QD]; u64 *prps[QD]; u64 used; struct waitq room; struct biow *fl[QD]; int shift; u32 maxpg; bool dead; struct { u64 s, n; } ok[1024]; int nok; struct thread *th; };
+struct nvme { struct blk b; volatile u8 *r; struct queue adm, io; struct bio *bios[QD]; u64 *prps[QD]; u64 used; struct waitq room; struct biow *fl[QD]; int shift; u32 maxpg; bool dead; struct range { u64 s, n; } *ok; u32 nok, capok; struct thread *th; };
 static void push(struct queue *q, struct sqe *e) { q->sq[q->tail] = *e; q->tail = (q->tail + 1) % QD; __atomic_thread_fence(__ATOMIC_SEQ_CST); *q->sdb = q->tail; }
 static bool pop(struct queue *q, struct cqe *o) { volatile struct cqe *c = &q->cq[q->head]; if ((c->st & 1) != q->phase) return false; __atomic_thread_fence(__ATOMIC_ACQUIRE); o->dw0 = c->dw0; o->cid = c->cid; o->st = c->st >> 1; if (++q->head == QD) { q->head = 0; q->phase ^= 1; } return true; }
 static int admin(struct nvme *n, struct sqe *e, u32 *res) { e->cdw0 |= 1 << 16; push(&n->adm, e); struct cqe c; u64 end = now_ns() + 5000000000ull; while (!pop(&n->adm, &c)) { if (now_ns() > end) return -1; udelay(5); } *n->adm.cdb = n->adm.head; if (res) *res = c.dw0; return c.st & 0x7ff; }
@@ -25,10 +26,14 @@ static void reap(struct nvme *n) {
 }
 static void irq(void *a) { reap(a); }
 static int slot(struct nvme *n) { while ((n->used | 1ull << 63) == ~0ull) { reap(n); if ((n->used | 1ull << 63) == ~0ull) wait_on(&n->room, now_ns() + 100000000); } int i = __builtin_ctzll(~n->used); n->used |= 1ull << i; return i; }
-void nvme_allow(struct blk *b, u64 s, u64 c) { struct nvme *n = b->priv; if (n->nok < 1024) { n->ok[n->nok].s = s; n->ok[n->nok++].n = c; } }
+void nvme_allow(struct blk *b, u64 s, u64 c) {                       // kept sorted, so that every write can be checked quickly however scattered the image is
+    struct nvme *n = b->priv; if (n->nok == n->capok) { struct range *r = krealloc(n->ok, (n->capok = n->capok ? n->capok * 2 : 64) * sizeof *r); if (!r) return; n->ok = r; }
+    u32 i = n->nok++; while (i && n->ok[i - 1].s > s) { n->ok[i] = n->ok[i - 1]; i--; } n->ok[i] = (struct range){s, c};
+}
+static bool allowed(struct nvme *n, u64 s, u64 c) { u32 lo = 0, hi = n->nok; while (lo < hi) { u32 m = (lo + hi) / 2; if (n->ok[m].s <= s) lo = m + 1; else hi = m; } return lo && s + c <= n->ok[lo - 1].s + n->ok[lo - 1].n; }
 static void submit(struct blk *b, struct bio *q) {
     struct nvme *n = b->priv;
-    if (q->write) { bool ok = false; for (int i = 0; i < n->nok && !ok; i++) ok = q->block >= n->ok[i].s && q->block + q->n <= n->ok[i].s + n->ok[i].n; if (!ok) { kprintf("nvme: BLOCKED write to %lu+%u, outside the CongOS area\n", q->block, q->n); bio_done(q, EPERM); return; } }
+    if (q->write) { if (!allowed(n, q->block, q->n)) { kprintf("nvme: BLOCKED write to %lu+%u, outside the CongOS area\n", q->block, q->n); bio_done(q, EPERM); return; } }
     if (n->dead) { bio_done(q, EIO); return; }
     u64 f = irq_save(); int i = slot(n); struct sqe e = {.cdw0 = (q->write ? 1 : 2) | i << 16, .nsid = 1, .prp1 = q->pa[0]}; u64 lba = q->block << (12 - n->shift);
     if (q->n == 2) e.prp2 = q->pa[1]; else if (q->n > 2) { for (u32 k = 1; k < q->n; k++) n->prps[i][k - 1] = q->pa[k]; e.prp2 = V2P(n->prps[i]); }

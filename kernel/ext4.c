@@ -21,13 +21,15 @@ static u32 lookup(struct e4 *e, u32 dir, const char *name) {
     kfree(x); return r;
 }
 static struct ext *find(struct img *m, u64 b) { int lo = 0, hi = m->nx - 1; while (lo < hi) { int k = (lo + hi + 1) / 2; if (m->x[k].log <= b) lo = k; else hi = k - 1; } struct ext *x = &m->x[lo]; return b >= x->log && b < x->log + x->n ? x : 0; }
+struct part { struct bio q; struct biow *all; };
+void part_done(struct bio *b, int err) { struct part *p = b->own; struct biow *w = p->all; kfree(p); if (err) w->err = err; if (--w->pending) return; struct bio *u = w->up; int e = w->err; kfree(w); bio_done(u, e); }
 static void img_submit(struct blk *b, struct bio *q) {
     struct img *m = b->priv; struct ext *x = find(m, q->block);
     if (x && q->block + q->n <= x->log + x->n) { u64 o = q->block; q->b = m->d; q->block = x->phys + o - x->log; m->d->submit(m->d, q); return; }
-    // The request crosses an extent boundary: issue the pieces synchronously. This is rare, the image is laid out in long runs.
-    struct bio *p = kzalloc(sizeof *p); struct biow w = {0}; int err = 0;
-    for (u32 i = 0; i < q->n && !err;) { x = find(m, q->block + i); if (!x) { err = EIO; break; } u32 c = MIN(q->n - i, x->log + x->n - q->block - i); *p = (struct bio){.b = m->d, .block = x->phys + q->block + i - x->log, .n = c, .write = q->write}; memcpy(p->pa, q->pa + i, c * 8); w = (struct biow){0}; bio_submit(p, &w); err = -bio_wait(&w); i += c; }
-    kfree(p); bio_done(q, err);
+    // The request crosses into another piece of the image: send the parts on their own, all at once.
+    struct biow *w = kzalloc(sizeof *w); w->up = q; w->pending = 1;
+    for (u32 i = 0; i < q->n;) { x = find(m, q->block + i); if (!x) { w->err = EIO; break; } u32 c = MIN(q->n - i, x->log + x->n - q->block - i); struct part *p = kzalloc(sizeof *p); p->q = (struct bio){.b = m->d, .block = x->phys + q->block + i - x->log, .n = c, .write = q->write}; memcpy(p->q.pa, q->pa + i, c * 8); p->all = w; w->pending++; p->q.own = p; m->d->submit(m->d, &p->q); i += c; }
+    if (!--w->pending) { int e = w->err; kfree(w); bio_done(q, e); }
 }
 static int img_flush(struct blk *b) { struct img *m = b->priv; return m->d->flush(m->d); }
 struct blk *ext4_image(struct blk *d, u64 start, u64 blocks, const char *dir, const char *file, char *why, int wc) {
