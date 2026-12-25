@@ -189,7 +189,7 @@ static s64 sleep_until(u64 dl, u64 *rem) {
     while (now_ns() < dl) { if (sig_pending()) { if (rem && user_ok(rem, 16, true)) { u64 n = now_ns(); ns_ts(dl > n ? dl - n : 0, rem); } return -EINTR; } wait_on(0, dl); }
     return 0;
 }
-static u64 thread_time(void) { return PROC->utime + now_ns() - PROC->start; }
+static u64 thread_time(void) { u64 t = PROC->utime; for (struct thread *k = PROC->threads; k; k = k->sibling) t += k->utime; return t + now_ns() - cur->ran; }
 static s64 sys_clock(int id, u64 *t) { U(t, 16, true); ns_ts(id == 0 || id == 5 ? wall_ns() : id == 2 || id == 3 ? thread_time() : now_ns(), t); return 0; }
 
 static s64 sys(struct regs *r) {
@@ -214,14 +214,14 @@ static s64 sys(struct regs *r) {
     }
     case 23: case 270: { u64 dl = 0; if (e) { U(e, 16, true); dl = r->rax == 23 ? ((u64 *)e)[0] * 1000000000 + ((u64 *)e)[1] * 1000 : ts_ns((u64 *)e); dl = dl ? now_ns() + dl : 1; } return do_select(a, (void *)b, (void *)c, (void *)d, dl); }
     case 8: { struct file *q = fd_get(a); if (!q) return -EBADF; if (!q->node || (q->node->mode & S_MT) == S_CHR) return -ESPIPE; s64 o = b + (c == 1 ? q->pos : c == 2 ? (s64)q->node->size : 0); if (c > 2 || o < 0) return -EINVAL; return q->pos = o; }
-    case 9: return sys_mmap(a, b, c, d, e, f);
-    case 10: return vm_protect(p->mm, a, b, c);
-    case 11: return vm_unmap(p->mm, a, b);
-    case 12: return sys_brk(a);
-    case 25: return vm_remap(p->mm, a, b, c, d, e);
+    case 9: mm_lock(p->mm); x = sys_mmap(a, b, c, d, e, f); mm_unlock(p->mm); return x;
+    case 10: mm_lock(p->mm); x = vm_protect(p->mm, a, b, c); mm_unlock(p->mm); return x;
+    case 11: mm_lock(p->mm); x = vm_unmap(p->mm, a, b); mm_unlock(p->mm); return x;
+    case 12: mm_lock(p->mm); x = sys_brk(a); mm_unlock(p->mm); return x;
+    case 25: mm_lock(p->mm); x = vm_remap(p->mm, a, b, c, d, e); mm_unlock(p->mm); return x;
     case 26: case 149: case 150: case 151: case 152: case 325: return 0;
     case 27: { if (a & 0xfff || a >= USER_TOP || b > USER_TOP - a) return -EINVAL; u64 k = ALIGN_UP(b, PAGE) >> 12; U(c, k, true); for (u64 i = 0; i < k; i++) { if (!user_ok((void *)(a + i * PAGE), 1, false) && !vm_mapped(p->mm, a + i * PAGE)) return -ENOMEM; u64 *t_ = pte_get(P2V(p->mm->cr3), a + i * PAGE, false); ((u8 *)c)[i] = t_ && *t_ & PTE_P; } return 0; }
-    case 28: return vm_advise(p->mm, a, b, c);
+    case 28: mm_lock(p->mm); x = vm_advise(p->mm, a, b, c); mm_unlock(p->mm); return x;
     case 13: if (a < 1 || a > 64 || (b && (a == SIGKILL || a == SIGSTOP))) return -EINVAL; if (c) { U(c, 32, true); } struct sigact old = p->sig[a - 1]; if (b) { U(b, 32, false); p->sig[a - 1] = *(struct sigact *)b; } if (c) *(struct sigact *)c = old; return 0;
     case 14: { u64 o = t->sigmask; if (b) { U(b, 8, false); u64 m = *(u64 *)b; t->sigmask = a == 0 ? o | m : a == 1 ? o & ~m : m; } if (c) { U(c, 8, true); *(u64 *)c = o; } return 0; }
     case 15: return sig_return(r);
@@ -309,8 +309,9 @@ static s64 sys(struct regs *r) {
     case 124: { struct proc *q = a ? proc_find(a) : p; return q ? q->sid : -ESRCH; }
     case 112: if (p->pgid == p->pid) return -EPERM; p->sid = p->pgid = p->pid; p->tty = 0; return p->pid;
     case 137: case 138: if (r->rax == 137) { U(b, 120, true); } else U(b, 120, true); { u64 *v = (void *)b; memset(v, 0, 120); v[0] = 0x858458f6; v[1] = 4096; fs_stat(&v[2], &v[3]); if (!v[2]) { v[2] = mem_total >> 12; v[3] = mem_free >> 12; } v[4] = v[3]; v[8] = 255; } return 0;
-    case 140: return 20;
-    case 141: case 142: case 144: case 203: return 0;
+    case 140: { struct proc *q = b ? proc_find(b) : p; return !q ? -ESRCH : q->cls == 0 ? 40 : q->cls == 1 ? 25 : 20; }
+    case 141: { struct proc *q = b ? proc_find(b) : p; if (!q) return -ESRCH; if (p->cls) return 0; void set_class(struct proc *, int); set_class(q, (int)c <= -20 ? 0 : (int)c < 0 ? 1 : 2); return 0; }   // only the desktop decides who is important
+    case 142: case 144: case 203: return 0;
     case 143: U(b, 4, true); *(int *)b = 0; return 0;
     case 145: case 146: case 147: return 0;
     case 204: { u64 n = MIN(b, 128); U(c, n, true); memset((void *)c, 0, n); for (u32 i = 0; i < ncpu && i < n * 8; i++) ((u8 *)c)[i / 8] |= 1 << (i & 7); return MIN(n, 8); }
@@ -350,7 +351,7 @@ bool syscall_dispatch(struct regs *r) {
     if (r->rax == 228 && r->rdi <= 7 && r->rdi != 2 && r->rdi != 3) {   // clock_gettime without the lock
         u64 *t = (void *)r->rsi, *e; if (r->rsi < USER_TOP - 16 && !(r->rsi & 7) && (r->rsi & 0xfff) <= 0xff0 && (e = pte_get(P2V(read_cr3() & PTE_ADDR), r->rsi, false)) && (*e & 7) == 7) { ns_ts(r->rdi == 0 || r->rdi == 5 ? wall_ns() : now_ns(), t); r->rax = 0; return true; }
     }
-    kernel_lock();
+    kernel_lock(!cur->cls); if (this_cpu()->need_resched && cur->cls) schedule();
     r->rax = sys(r);
     user_return(r); kernel_unlock();
     return r->rcx == r->rip && r->r11 == r->rflags && r->rip < USER_TOP;

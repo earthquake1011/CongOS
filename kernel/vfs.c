@@ -80,7 +80,7 @@ s64 node_read(struct node *n, void *b, u64 len, u64 off) {
     while (done < len) {
         u64 o = off & 0xfff, c = MIN(PAGE - o, len - done); void *p = node_page(n, off >> 12, false);
         if (!p) return done ? (s64)done : -EIO;
-        page_ref(V2P(p)); memcpy((u8 *)b + done, (u8 *)p + o, c); page_unref(V2P(p)); done += c; off += c;
+        page_ref(V2P(p)); memcpy((u8 *)b + done, (u8 *)p + o, c); page_unref(V2P(p)); done += c; off += c; breathe();
     }
     return done;
 }
@@ -88,7 +88,7 @@ s64 node_write(struct node *n, const void *b, u64 len, u64 off) {
     if (n->nops && n->nops->readpage && !n->nops->writepage) return -EROFS;
     u64 done = 0; if (len) fs_adopt(n);
     while (done < len) {
-        u64 i = off >> 12, o = off & 0xfff, c = MIN(PAGE - o, len - done); void *p = 0; mem_balance(); if (!fs_room(n, i)) break;
+        u64 i = off >> 12, o = off & 0xfff, c = MIN(PAGE - o, len - done); void *p = 0; breathe(); mem_balance(); if (!fs_room(n, i) || (n->vol && i > 15 && PROC && PROC->cls && mem_free < mem_total / 8)) break;   // files in memory (/tmp) may not eat it all
         if (c == PAGE && !(i < n->npages && n->pages[i]) && !n->nops) { p = page_alloc(0); if (!p) break; memset(p, 0, PAGE); if (!node_setpage(n, i, p)) { page_free(p, 0); p = 0; } }   // no need to read what is about to be replaced
         if (!p) p = node_page(n, i, true);
         if (!p) break;
@@ -99,7 +99,7 @@ s64 node_write(struct node *n, const void *b, u64 len, u64 off) {
 }
 void node_truncate(struct node *n, u64 size) {
     fs_adopt(n); if (size < n->size && size & 0xfff) { void *p = node_page(n, size >> 12, false); if (p) { memset((u8 *)p + (size & 0xfff), 0, PAGE - (size & 0xfff)); fs_page_dirty(n, size >> 12); } }
-    u64 keep = ALIGN_UP(size, PAGE) >> 12; for (u64 i = keep; i < n->npages; i++) if (n->pages[i]) { page_unref(V2P(n->pages[i])); n->pages[i] = 0; }
+    u64 keep = ALIGN_UP(size, PAGE) >> 12; for (u64 i = keep; i < n->npages; i++) if (n->pages[i]) { page_unref(V2P(n->pages[i])); n->pages[i] = 0; if (!(i & 255)) breathe(); }
     if (size < n->size) fs_shrunk(n, keep);
     n->size = size; n->mtime = wall_ns(); fs_dirty(n);
 }

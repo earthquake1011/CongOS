@@ -4,7 +4,7 @@ Screenshots go to build/shots/<name>.png, the serial log to build/<TAG>-serial.t
 import os, socket, subprocess, sys, time, shutil
 from PIL import Image
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-subprocess.run('./build.sh > build/log.txt 2>&1', shell=True, check=True)
+subprocess.run('./build.sh ' + os.environ.get('MAKEARGS', '') + ' > build/log.txt 2>&1', shell=True, check=True)
 os.makedirs('build/esp/EFI/BOOT', exist_ok=True); os.makedirs('build/shots', exist_ok=True)
 shutil.copy('build/congos.efi', 'build/esp/EFI/BOOT/BOOTX64.EFI'); shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', 'build/' + os.environ.get('TAG', 'gui') + '-vars.fd')
 tag = os.environ.get('TAG', 'gui'); mon = f'build/{tag}-mon.sock'; serial = f'build/{tag}-serial.txt'

@@ -57,10 +57,23 @@ void lapic_ipi(u32 id, u32 icr) { while (lapic[0x300 / 4] & 1 << 12) __asm__ vol
 
 static volatile u8 bkl;
 static void flush_self(struct cpu *c) { if (c->flush) { write_cr3(read_cr3()); __atomic_store_n(&c->flush, false, __ATOMIC_RELEASE); } }
-void kernel_lock(void) {
-    struct cpu *c = this_cpu();
-    while (__atomic_exchange_n(&bkl, 1, __ATOMIC_ACQUIRE)) while (bkl) { flush_self(c); __asm__ volatile("pause"); }
+volatile u32 urgent_waiting;
+void kernel_lock(bool urgent) {
+    struct cpu *c = this_cpu(); bool told = false; u32 spins = 0;
+    for (;;) {
+        if (!told && (urgent || c->need_resched || ++spins > 4000)) { __atomic_fetch_add(&urgent_waiting, 1, __ATOMIC_RELAXED); told = true; }   // also when this CPU was picked to run something urgent
+        if (told || !urgent_waiting) { if (!bkl && !__atomic_exchange_n(&bkl, 1, __ATOMIC_ACQUIRE)) break; }
+        flush_self(c); __asm__ volatile("pause");
+    }
+    if (told) __atomic_fetch_sub(&urgent_waiting, 1, __ATOMIC_RELAXED);
     c->locked = true;
+}
+void breathe_slow(void) {
+    u64 f = irq_save(); struct cpu *c = this_cpu(); c->look = rdtsc() + tsc_khz / 10;                    // at least every 0.1 ms:
+    sched_due(); __asm__ volatile("sti; nop; cli");                 // wake whoever is due, on whatever CPU they slept, and take pending interrupts
+    if (!c->need_resched) { kernel_unlock(); for (int i = 0; i < 200 && urgent_waiting; i++) __asm__ volatile("pause"); kernel_lock(false); }
+    if (this_cpu()->need_resched) schedule();
+    irq_restore(f);
 }
 void kernel_unlock(void) { this_cpu()->locked = false; __atomic_store_n(&bkl, 0, __ATOMIC_RELEASE); }
 void tlb_shootdown(u64 cr3) {
@@ -77,7 +90,7 @@ void intr_dispatch(struct regs *r) {
     if (r->vec == 34) { flush_self(c); lapic[0xb0 / 4] = 0; return; }
     if (r->vec == 255) return;                            // spurious: no EOI
     bool took = !c->locked;
-    if (took) kernel_lock();
+    if (took) kernel_lock(r->vec >= 32 || !c->run || !c->run->cls);
     if (r->vec < 32) {
         u64 cr2 = read_cr2();
         if (r->vec == 14 && page_fault(r, cr2)) goto out;

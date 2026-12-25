@@ -87,7 +87,7 @@ struct thread {
     u64 kstack; struct thread *next;      // run queue or wait queue link
     struct waitq *wq; u64 wake_at; int state; bool timed_out, in_sleepers;
     struct thread *sleep_next;
-    int tid, last_cpu, pin; struct proc *proc; struct thread *sibling;
+    int tid, last_cpu, pin; u8 cls; u64 ran; struct proc *proc; struct thread *sibling;
     u64 fs_base, gs_base; void *fpu; struct regs *uregs;
     u64 sigmask, sigpend, saved_mask; bool restore_mask; u64 clear_tid, robust; u64 alt_sp, alt_size; u32 alt_flags;
     u64 futex_key; u64 utime; char name[16];
@@ -98,7 +98,7 @@ enum { T_RUN, T_BLOCK, T_DEAD };
 // Per-CPU block, reached through %gs in kernel mode. The first fields are used from assembly.
 struct cpu {
     struct thread *run; struct cpu *self; u64 user_rsp, krsp;      // offsets 0, 8, 16, 24
-    struct thread *idle, *zombie; u64 slice_end, armed, cr3;
+    struct thread *idle, *zombie; u64 slice_end, armed, cr3, look;
     volatile bool need_resched, idling, online, locked, flush; u32 id, lapic;
     u64 gdt[8]; struct __attribute__((packed)) { u32 r0; u64 rsp[3], r1, ist[7], r2; u16 r3, iomap; } tss;
 };
@@ -107,7 +107,12 @@ static inline struct cpu *this_cpu(void) { struct cpu *c; __asm__ volatile("mov 
 static inline struct thread *get_cur(void) { struct thread *t; __asm__ volatile("mov %%gs:0,%0" : "=r"(t)); return t; }
 #define cur get_cur()
 // One big kernel lock: taken on entry from user mode or idle, dropped on the way out. User code runs in parallel.
-void kernel_lock(void); void kernel_unlock(void);
+void kernel_lock(bool urgent); void kernel_unlock(void);
+// Scheduling classes: 0 = desktop and drivers, 1 = the application in front, 2 = everything else. A lower class always runs first.
+// Kernel work that can take long calls breathe() where it could also sleep; it lets urgent waiters in and yields when asked to.
+extern volatile u32 urgent_waiting; void breathe_slow(void);
+static inline void breathe(void) { if (urgent_waiting || this_cpu()->need_resched || rdtsc() > this_cpu()->look) breathe_slow(); }
+void sched_due(void);
 void tlb_shootdown(u64 cr3);
 void lapic_ipi(u32 lapic, u32 icr); void smp_init(void);
 void cpu_setup(struct cpu *); void lapic_enable(void);

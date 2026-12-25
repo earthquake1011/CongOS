@@ -3,7 +3,7 @@
 static u64 zero_pa;
 struct mm *mm_new(void) {
     struct mm *m = kzalloc(sizeof *m); u64 *t = page_zalloc(0);
-    if (!m || !t) panic("mm_new: out of memory");
+    if (!m || !t) { kfree(m); if (t) page_free(t, 0); return 0; }
     memcpy(t + 256, (u64 *)P2V(kernel_cr3) + 256, 2048);
     m->cr3 = V2P(t); m->refs = 1; return m;
 }
@@ -12,6 +12,7 @@ static void free_tables(u64 *t, int level, int n) {
     for (int i = 0; i < n; i++) if (t[i] & PTE_P) {
         if (level > 1) free_tables(P2V(t[i] & PTE_ADDR), level - 1, 512); else page_unref(t[i] & PTE_ADDR);
     }
+    breathe();                                                      // nobody else can see this address space any more
     page_free(t, 0);
 }
 void mm_put(struct mm *m) {
@@ -19,6 +20,8 @@ void mm_put(struct mm *m) {
     for (struct vma *v = m->vmas, *n; v; v = n) { n = v->next; vma_free(v); }
     free_tables(P2V(m->cr3), 4, 256); kfree(m);
 }
+void mm_lock(struct mm *m) { while (m->busy) wait_on(&m->busyq, 0); m->busy = true; }
+void mm_unlock(struct mm *m) { m->busy = false; wake_one(&m->busyq); }
 static struct vma *find(struct mm *m, u64 a) {                      // first VMA that ends above a
     struct vma *v = m->hint && m->hint->start <= a ? m->hint : m->vmas;
     while (v && v->end <= a) v = v->next;
@@ -50,9 +53,9 @@ static void zap(struct mm *m, u64 s, u64 e) {
     u64 batch[128]; int n = 0; u64 *p;
     for (u64 a = s; (p = next_pte(m->cr3, &a, e)); a += PAGE) {
         batch[n++] = *p & PTE_ADDR; *p = 0;
-        if (n == 128) { flush(m); while (n) page_unref(batch[--n]); }
+        if (n == 128) { flush(m); m->rss -= n; while (n) page_unref(batch[--n]); breathe(); }
     }
-    if (n) { flush(m); while (n) page_unref(batch[--n]); }
+    m->rss -= n; if (n) { flush(m); while (n) page_unref(batch[--n]); }
 }
 int vm_unmap(struct mm *m, u64 s, u64 len) {
     u64 e = s + ALIGN_UP(len, PAGE);
@@ -62,7 +65,7 @@ int vm_unmap(struct mm *m, u64 s, u64 len) {
         struct vma *v = *p;
         if (v->start < s) { split(v, s); p = &v->next; continue; }
         if (v->end > e) split(v, e);
-        zap(m, v->start, v->end); *p = v->next; vma_free(v);
+        v->dying = true; zap(m, v->start, v->end); for (p = &m->vmas; *p != v; p = &(*p)->next) {} *p = v->next; m->hint = 0; vma_free(v);
     }
     return 0;
 }
@@ -75,7 +78,7 @@ static u64 pick_addr(struct mm *m, u64 len) {                       // highest g
     if (prev < top && top - prev >= len) best = top - len;
     return best;
 }
-static bool mergeable(struct vma *a, struct vma *b) { return a->end == b->start && !a->node && !b->node && !a->phys && !b->phys && a->prot == b->prot && a->flags == b->flags; }
+static bool mergeable(struct vma *a, struct vma *b) { return a->end == b->start && !a->node && !b->node && !a->phys && !b->phys && a->prot == b->prot && a->flags == b->flags && !a->dying && !b->dying; }
 s64 vm_map(struct mm *m, u64 addr, u64 len, u32 prot, u32 flags, struct file *f, struct node *node, u64 off) {
     len = ALIGN_UP(len, PAGE); if (!len || off & 0xfff) return -EINVAL;
     if (len > USER_TOP) return -ENOMEM;
@@ -122,7 +125,7 @@ int vm_protect(struct mm *m, u64 s, u64 len, u32 prot) {
 int vm_advise(struct mm *m, u64 s, u64 len, int adv) {
     u64 e = s + ALIGN_UP(len, PAGE); if (s & 0xfff || e < s) return -EINVAL;
     if (adv != 4 && adv != 8) return 0;                             // MADV_DONTNEED, MADV_FREE
-    for (struct vma *v = find(m, s); v && v->start < e; v = v->next) if (!v->phys) zap(m, MAX(s, v->start), MIN(e, v->end));
+    while (s < e) { struct vma *v = find(m, s); if (!v || v->start >= e) break; u64 a = MAX(s, v->start), b = MIN(e, v->end); if (!v->phys) zap(m, a, b); s = b; }
     return 0;
 }
 s64 vm_remap(struct mm *m, u64 old, u64 osz, u64 nsz, u32 flags, u64 naddr) {
@@ -141,7 +144,7 @@ s64 vm_remap(struct mm *m, u64 old, u64 osz, u64 nsz, u32 flags, u64 naddr) {
     flush(m); vm_unmap(m, old, osz); return na;
 }
 struct mm *mm_fork(struct mm *m) {
-    struct mm *n = mm_new(); struct vma **tail = &n->vmas; n->brk0 = m->brk0; n->brk = m->brk;
+    struct mm *n = mm_new(); if (!n) return 0; struct vma **tail = &n->vmas; int k = 0; n->brk0 = m->brk0; n->brk = m->brk;
     for (struct vma *v = m->vmas; v; v = v->next) {
         struct vma *c = kmalloc(sizeof *c); *c = *v; c->next = 0; if (c->node) node_get(c->node);
         *tail = c; tail = &c->next;
@@ -149,14 +152,15 @@ struct mm *mm_fork(struct mm *m) {
         u64 *p;
         for (u64 a = v->start; (p = next_pte(m->cr3, &a, v->end)); a += PAGE) {
             if (!v->phys) *p &= ~PTE_W;
-            page_ref(*p & PTE_ADDR); *pte_get(P2V(n->cr3), a, true) = *p;
+            u64 *q = pte_get(P2V(n->cr3), a, true); if (!q) { flush(m); mm_put(n); return 0; }
+            page_ref(*p & PTE_ADDR); *q = *p; n->rss++; if (!(++k & 127)) breathe();
         }
     }
     flush(m); return n;
 }
 bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
     u64 a = ALIGN_DOWN(addr, PAGE); struct vma *v = find(m, a);
-    if (!v || v->start > a) return false;
+    if (!v || v->start > a || v->dying) return false;
     if (write ? !(v->prot & PROT_WRITE) : exec ? !(v->prot & PROT_EXEC) : !v->prot) return false;
     u64 *p = pte_get(P2V(m->cr3), a, true); if (!p) return false;
     if (v->phys) { *p = (v->phys + a - v->start) | v->attr | pte_flags(v, v->prot & PROT_WRITE); return true; }
@@ -179,19 +183,19 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
         void *pg = node_page(nd, idx, false); if (!pg) return false;
         if (write && !(v->flags & MAP_SHARED)) {
             void *n = page_alloc(0); if (!n) return false;
-            memcpy(n, pg, PAGE); *p = V2P(n) | pte_flags(v, true); return true;
+            memcpy(n, pg, PAGE); m->rss++; *p = V2P(n) | pte_flags(v, true); return true;
         }
         bool w = write && v->flags & MAP_SHARED;                    // later writes fault once more, which marks the page dirty
         if (w) { fs_adopt(nd); nd->smap = true; fs_page_dirty(nd, idx); }
-        page_ref(V2P(pg)); *p = V2P(pg) | pte_flags(v, w);
+        page_ref(V2P(pg)); m->rss++; *p = V2P(pg) | pte_flags(v, w);
         for (u64 i = 1, b = a + PAGE; i < 16 && b < v->end && (b >> 12 & 511); i++, b += PAGE) {   // map cached neighbours too
             if (idx + i >= v->node->npages || !v->node->pages[idx + i]) break;
             if (p[i] & PTE_P) continue;
-            u64 pa = V2P(v->node->pages[idx + i]); page_ref(pa); p[i] = pa | pte_flags(v, false);
+            u64 pa = V2P(v->node->pages[idx + i]); page_ref(pa); m->rss++; p[i] = pa | pte_flags(v, false);
         }
         return true;
     }
-    if (!write) { page_ref(zero_pa); *p = zero_pa | pte_flags(v, false); return true; }
+    m->rss++; if (!write) { page_ref(zero_pa); *p = zero_pa | pte_flags(v, false); return true; }
     void *n = page_zalloc(0); if (!n) return false;
     *p = V2P(n) | pte_flags(v, true); return true;
 }
@@ -200,7 +204,7 @@ void vm_wrprotect(struct node *n) {                                  // so that 
 }
 bool page_fault(struct regs *r, u64 addr) {
     if (!cur || !PROC || !PROC->mm || addr >= USER_TOP) return false;
-    if (r->cs & 3) mem_balance();                                   // only where nothing in the kernel is half done
+    if (r->cs & 3) { mem_balance(); mem_guard(); }                                  // only where nothing in the kernel is half done
     if (vm_fault(PROC->mm, addr, r->err & 2, r->err & 16)) return true;
     if (r->cs & 3) return false;
     kprintf("%s[%d]: bad address %lx in a system call, rip %lx\n", PROC->name, PROC->pid, addr, r->rip);
@@ -223,4 +227,21 @@ s64 user_str(const char *p, char *b, u64 cap) {
         if (!(b[i] = p[i])) return i;
     }
     return -ENAMETOOLONG;
+}
+
+// --- Keeping memory for the desktop. There is no swap, so running low can never turn into endless disk traffic.
+int nprocs; static struct evq noteq; static char notes[8][120]; static u32 nr_, nw_; static int listeners;
+void notice(const char *kind, struct proc *p, u64 pages) { if (nw_ - nr_ == 8) nr_++; snprintf(notes[nw_++ % 8], 120, "%s %d %lu %s\n", kind, p->pid, pages >> 8, p->name); ev_wake(&noteq); kprintf("memory: %s %s[%d], %lu MiB\n", kind, p->name, p->pid, pages >> 8); }
+static s64 note_read(struct file *f, void *b, u64 n, s64 *pos) { if (nr_ == nw_) return -EAGAIN; char *s = notes[nr_++ % 8]; u64 l = MIN(strlen(s), n); memcpy(b, s, l); return l; }
+static int note_poll(struct file *f, struct pollent *e) { ev_add(&noteq, e); return nr_ != nw_ ? POLLIN : 0; }
+static int note_open(struct file *f) { listeners++; return 0; } static void note_release(struct file *f) { listeners--; }
+static const struct fops note_ops = {.read = note_read, .poll = note_poll, .open = note_open, .release = note_release};
+void guard_init(void) { dev_add("notice", &note_ops, 0); }
+bool mem_tight(int cls) { return cls && mem_free < mem_total / (cls == 1 ? 48 : 24) + (8 << 20); }                    // the last 2 to 4 percent belong to the desktop and the kernel
+static bool leaving(void) { for (struct proc *p = procs; p; p = p->next) if (p->mm && (p->exiting || p->sigpend & 1ull << (SIGKILL - 1))) return true; return false; }   // memory is already on its way back
+static struct proc *biggest(void) { struct proc *b = 0; for (struct proc *p = procs; p; p = p->next) if (p->cls && p->mm && !p->exiting && !p->stopped && (!b || p->mm->rss > b->mm->rss)) b = p; return b; }
+void mem_guard(void) {                                              // on page faults of programs, before they get more memory
+    struct proc *p = PROC; if (!p->cls || mem_free > mem_total / 10) return;
+    if (listeners && !p->mayeat && !p->frozen) { struct proc *b = biggest(); if (b == p && p->mm->rss > mem_total / PAGE / 8) { p->frozen = p->stopped = true; notice("paused", p, p->mm->rss); return; } }   // ask the user first; user_return() holds the program
+    for (int i = 0; mem_tight(p->cls) && i < 400 && !p->exiting; i++) { struct proc *b = biggest(); if (b && !(i % 40) && !leaving()) { notice("closed", b, b->mm->rss); sig_send(b, SIGKILL); if (b == p) return; } if (sig_pending()) return; wait_on(0, now_ns() + 2000000); }
 }

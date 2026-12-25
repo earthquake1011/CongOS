@@ -52,7 +52,7 @@ s64 node_read(struct node *, void *, u64 n, u64 off); s64 node_write(struct node
 void node_truncate(struct node *, u64 size); bool node_setpage(struct node *, u64 idx, void *page); void vfs_unlink(struct node *);
 void fs_event(struct node *dir, u32 mask, const char *name); void fs_event_file(struct node *, u32 mask); void fs_event_move(void); void fs_event_gone(struct node *);   // inotify hooks
 void fs_dirty(struct node *); void fs_page_dirty(struct node *, u64 idx); void fs_adopt(struct node *); void fs_unlinked(struct node *); void fs_moved(struct node *); void fs_evict(struct node *);
-void fs_shrunk(struct node *, u64 blocks); int fs_load(struct node *, u64 idx); int fs_sync(void); void fs_throttle(void); void mem_balance(void); bool fs_room(struct node *, u64 idx); bool fs_names_left(struct node *dir); void fs_stat(u64 *total, u64 *avail); bool fs_mounted(void); extern u64 tree_gen;
+void fs_shrunk(struct node *, u64 blocks); int fs_load(struct node *, u64 idx); int fs_sync(void); void fs_throttle(void); void mem_balance(void); bool mem_tight(int cls); void mem_guard(void); extern int nprocs; void notice(const char *kind, struct proc *, u64 pages); bool fs_room(struct node *, u64 idx); bool fs_names_left(struct node *dir); void fs_stat(u64 *total, u64 *avail); bool fs_mounted(void); extern u64 tree_gen;
 struct node *dev_add(const char *name, const struct fops *, void *priv);
 struct file *file_open(struct node *base, const char *path, u32 flags, u32 mode);
 struct file *file_new(const struct fops *, void *priv, u32 flags);
@@ -61,9 +61,11 @@ int fd_install(struct file *, bool cloexec, int min); struct file *fd_get(int fd
 int fd_close(int fd);
 s64 pipe_create(int *fds, u32 flags);
 
+struct mm;
 enum { PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 16, MAP_ANON = 32, MAP_NOREPLACE = 0x100000 };
-struct vma { u64 start, end; u32 prot, flags; struct node *node; u64 off; u64 phys, attr; struct vma *next; };
-struct mm { u64 cr3; struct vma *vmas, *hint; u64 brk0, brk; int refs, users; };
+struct vma { u64 start, end; u32 prot, flags; struct node *node; u64 off; u64 phys, attr; struct vma *next; bool dying; };
+void mm_lock(struct mm *); void mm_unlock(struct mm *);            // held while the layout changes; page faults do not need it
+struct mm { bool busy; struct waitq busyq; u64 rss; u64 cr3; struct vma *vmas, *hint; u64 brk0, brk; int refs, users; };
 struct mm *mm_new(void); struct mm *mm_fork(struct mm *); void mm_put(struct mm *);
 s64 vm_map(struct mm *, u64 addr, u64 len, u32 prot, u32 flags, struct file *, struct node *, u64 off);
 int vm_unmap(struct mm *, u64 addr, u64 len); int vm_protect(struct mm *, u64, u64, u32 prot);
@@ -79,7 +81,7 @@ struct proc {
     struct file **fds; u8 *cloexec; int nfds; struct node *cwd, *exe; u32 umask;
     struct sigact *sig; u64 sigpend; struct evq childq; bool zombie, exiting, stopped, reported; int exit_code, exit_signal;
     struct tty *tty; char *cmdline; int cmdlen; u64 utime, start; u64 vfork_done; struct waitq vforkq; char name[16];
-    u64 alarm_at, alarm_every; u64 rlim_stack;
+    u64 alarm_at, alarm_every; u64 rlim_stack; u8 cls; bool frozen, mayeat;
 };
 extern struct proc *procs, *init_proc;
 #define PROC (cur->proc)

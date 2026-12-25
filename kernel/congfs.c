@@ -145,7 +145,7 @@ int fs_sync(void) {
     if (!dirty && !ndel) return 0;
     busy = true; struct node *list = dirty, *n; dirty = 0; dtail = &dirty; dirty_since = 0; for (n = list; n; n = n->dnext) n->indirty = false; int cnt = 0; for (n = list; n; n = n->dnext) cnt++;
     struct node **v = kmalloc((cnt + 1) * 8); cnt = 0; for (n = list; n; n = n->dnext) v[cnt++] = n;
-    for (int i = 0; i < cnt && !ro; i++) if (wanted(v[i])) write_pages(v[i]);
+    for (int i = 0; i < cnt && !ro; i++) { if (wanted(v[i])) write_pages(v[i]); breathe(); }
     wq_drain();
     if (!ro && dev->flush(dev)) fail("flush error");
     u32 np = npend, nd = ndel; struct buf b = {0}; bool ok = !ro;     // from here to put_txn nothing sleeps, so the records are one consistent state
@@ -217,5 +217,5 @@ void fs_init(void) {
     dev = d;                                                        // changes are tracked from here on
     for (u32 i = 0; i < nent; i++) { kfree(ents[i].name); kfree(ents[i].x); } kfree(ents); ents = 0;
     kprintf("congfs: %s: %u items, %lu MiB free of %lu, mounted in %lu us%s\n", d->name, files, nfree >> 8, d->blocks >> 8, (now_ns() - t0) / 1000, ro ? ", read only" : ""); if (lost) kprintf("congfs: %u items hidden by newer system files or damaged\n", lost);
-    flusher = thread_new("congfs", worker, 0); thread_ready(flusher);
+    flusher = thread_new("congfs", worker, 0); flusher->cls = 1; thread_ready(flusher);
 }
