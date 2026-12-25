@@ -84,11 +84,14 @@ static void worker(void *a) {
     struct xhci *x = a; sleep_ns(100000000); x->change = true;
     for (;;) { poll_events(x); if (x->change) { x->change = false; scan(x); continue; } u64 f = irq_save(); u32 p = x->pend; struct trb *t = &x->ev.t[x->ev.i]; if ((t->c & 1) != x->ev.cyc && p == x->pend) wait_on(0, x->irq ? 0 : now_ns() + 4000000); irq_restore(f); }
 }
+static struct xhci *all[8]; static int nall;
+static void halt(struct xhci *x) { *R(x->op, 0) &= ~1u; for (int i = 0; i < 100 && !(*R(x->op, 4) & 1); i++) udelay(1000); }
+void usb_stop(void) { for (int i = 0; i < nall; i++) halt(all[i]); }     // no mouse or keyboard may write to memory that is about to belong to another kernel
 static void start(struct pci *p) {
-    pci_enable(p); struct xhci *x = kzalloc(sizeof *x); x->cap = pci_map(p, 0); if (!x->cap) return; u32 h1 = *R(x->cap, 4), h2 = *R(x->cap, 8), h3 = *R(x->cap, 16); x->op = x->cap + (*x->cap); x->rt = x->cap + (*R(x->cap, 24) & ~31u); x->db = R(x->cap, *R(x->cap, 20) & ~3u); x->ports = h1 >> 24; x->slots = h1 & 255; x->csz = h3 & 4 ? 64 : 32;
+    pci_w16(p, 4, (pci_r16(p, 4) | 2) & ~4); struct xhci *x = kzalloc(sizeof *x); x->cap = pci_map(p, 0); if (!x->cap) return; u32 h1 = *R(x->cap, 4), h2 = *R(x->cap, 8), h3 = *R(x->cap, 16); x->op = x->cap + (*x->cap); x->rt = x->cap + (*R(x->cap, 24) & ~31u); x->db = R(x->cap, *R(x->cap, 20) & ~3u); x->ports = h1 >> 24; x->slots = h1 & 255; x->csz = h3 & 4 ? 64 : 32;
     for (u32 o = (h3 >> 16) * 4, n = 0; o && n < 32; n++) { u32 v = *R(x->cap, o); if ((v & 255) == 1) { *R(x->cap, o) = v | 1 << 24; for (int i = 0; i < 1000 && *R(x->cap, o) & 1 << 16; i++) udelay(1000); *R(x->cap, o + 4) = (*R(x->cap, o + 4) & 0x1f1fee) | 0xe0000000; } if (!(v >> 8 & 255)) break; o += (v >> 8 & 255) * 4; }   // take over from the firmware
-    *R(x->op, 0) &= ~1u; for (int i = 0; i < 100 && !(*R(x->op, 4) & 1); i++) udelay(1000); *R(x->op, 0) = 2; for (int i = 0; i < 1000 && (*R(x->op, 0) & 2 || *R(x->op, 4) & 1 << 11); i++) udelay(1000);
-    if (*R(x->op, 4) & 1 << 11) { kprintf("usb: controller did not reset\n"); return; }
+    halt(x); *R(x->op, 0) = 2; for (int i = 0; i < 1000 && (*R(x->op, 0) & 2 || *R(x->op, 4) & 1 << 11); i++) udelay(1000);
+    if (*R(x->op, 4) & 1 << 11) { kprintf("usb: controller did not reset\n"); return; } pci_enable(p); if (nall < 8) all[nall++] = x;      // it may reach memory only now: until the reset it still knows the addresses of whoever used it before
     x->dcbaa = page_alloc_dma32(0); int sp = (h2 >> 27 & 31) | (h2 >> 21 & 31) << 5; if (sp) { u64 *a = page_alloc_dma32(0); for (int i = 0; i < sp && i < 512; i++) a[i] = V2P(page_alloc_dma32(0)); x->dcbaa[0] = V2P(a); }
     ring_init(&x->cmd); x->ev.t = page_alloc_dma32(0); x->ev.cyc = 1; u64 *erst = page_alloc_dma32(0); erst[0] = V2P(x->ev.t); erst[1] = RN; x->ctl = page_alloc_dma32(0);
     *R(x->op, 0x38) = x->slots; *(volatile u64 *)(x->op + 0x30) = V2P(x->dcbaa); *(volatile u64 *)(x->op + 0x18) = V2P(x->cmd.t) | 1; *R(x->rt, 0x28) = 1; *(volatile u64 *)(x->rt + 0x38) = V2P(x->ev.t); *(volatile u64 *)(x->rt + 0x30) = V2P(erst); *R(x->rt, 0x24) = 500;
