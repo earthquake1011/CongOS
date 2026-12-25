@@ -63,7 +63,7 @@ int fd_close(int fd);
 s64 pipe_create(int *fds, u32 flags);
 
 struct mm;
-enum { PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 16, MAP_ANON = 32, MAP_NOREPLACE = 0x100000 };
+enum { PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 16, MAP_ANON = 32, MAP_NOREPLACE = 0x100000, MAP_RO = 1 << 30 };           // MAP_RO: internal, a shared mapping of a file that may only be read
 struct vma { u64 start, end; u32 prot, flags; struct node *node; u64 off; u64 phys, attr; struct vma *next; bool dying; };
 void mm_lock(struct mm *); void mm_unlock(struct mm *);            // held while the layout changes; page faults do not need it
 struct mm { bool busy; struct waitq busyq; u64 rss; u64 cr3; struct vma *vmas, *hint; u64 brk0, brk; int refs, users; };
@@ -75,14 +75,34 @@ bool vm_mapped(struct mm *, u64 addr); bool vm_shared(struct mm *, u64 addr, u64
 bool user_ok(const void *p, u64 len, bool write);
 s64 user_str(const char *p, char *buf, u64 cap);                    // copy a path in; length or -errno
 
+// Who may do what: see sandbox.c.
+struct fs { int refs; struct node *root, *cwd; u32 umask; };       // shared by clone(CLONE_FS)
+enum { NOBODY = 65534 };
+struct idmap { u32 in, first, n, out; bool set; };                 // in: the number the one real user has inside
+struct userns { int refs, level; struct userns *up; u32 num; struct idmap id[2]; bool nogroups; };    // id: users, groups
+struct pidns { int refs, level, base; struct pidns *up; struct proc *init; u32 num; bool dead; };
+struct nsset { struct userns *user; struct pidns *pid, *kids; u32 net, ipc; };                       // kids: where new children go
+#define NS_FIRST 4026531835u
+#define NET_FIRST (NS_FIRST + 5)
+extern const struct nsset ns0;
+enum { CAP_SETPCAP = 8, CAP_SYS_CHROOT = 18, CAP_SYS_PTRACE = 19, CAP_SYS_ADMIN = 21, CAP_SYS_BOOT = 22, CAP_LAST = 40 };
+#define CAP_ALL ((2ull << CAP_LAST) - 1)
+#define SEC_ALLOW 0x7fff0000u
+u32 sec_check(const struct filter *, const struct regs *); bool sec_act(struct regs *, u32 verdict); struct filter *sec_get(struct filter *); void sec_put(struct filter *); int sec_count(struct filter *);
+bool has_cap(struct userns *, int cap); void cred_exec(void); void cred_full(struct thread *); bool may_inspect(struct proc *);
+struct fs *fs_copy(struct fs *); void fs_put(struct fs *);
+s64 ns_make(u64 flags, bool child, struct nsset *); void ns_put(struct nsset *); void map_node(struct node *, int pid, int kind);
+// Process and thread numbers as the caller's namespace shows them. proc_find() takes real ones, everything that comes from a program goes through these.
+bool pid_within(struct pidns *in, struct pidns *n); int pid_num(int real); int pid_real(int v); int pid_seen(struct proc *); struct proc *proc_seen(int v); struct thread *thread_seen(int v);
+
 struct sigact { u64 handler, flags, restorer, mask; };
 struct tty;
 struct proc {
     int pid, pgid, sid; struct proc *parent, *next; struct mm *mm; struct thread *threads; int nthreads;
-    struct file **fds; u8 *cloexec; int nfds; struct node *cwd, *exe; u32 umask;
+    struct file **fds; u8 *cloexec; int nfds; struct node *exe; struct fs *fs; struct nsset ns;
     struct sigact *sig; u64 sigpend; struct evq childq; bool zombie, exiting, stopped, reported; int exit_code, exit_signal;
-    struct tty *tty; char *cmdline; int cmdlen; u64 utime, start; u64 vfork_done; struct waitq vforkq; char name[16];
-    u64 alarm_at, alarm_every; u64 rlim_stack; u8 cls; bool frozen, mayeat;
+    struct tty *tty; char *cmdline; int cmdlen; u64 utime, start; bool *vforked; struct waitq vforkq; char name[16];
+    u64 alarm_at, alarm_every; u64 rlim_stack; u8 cls, onparent; bool frozen, mayeat;
 };
 extern struct proc *procs, *init_proc;
 #define PROC (cur->proc)
@@ -92,9 +112,9 @@ void proc_spawn_init(const char *path);
 s64 do_clone(struct regs *, u64 flags, u64 sp, int *ptid, int *ctid, u64 tls, int exitsig);
 _Noreturn void do_exit(int code, bool group); s64 do_wait(int pid, int *status, int opt);
 void sig_send(struct proc *, int sig); void sig_send_thread(struct thread *, int sig); void sig_pgrp(int pgid, int sig);
-s64 sig_return(struct regs *);
+s64 sig_return(struct regs *); bool sig_sys(struct regs *, int data);
 s64 do_futex(u32 *, int op, u32 val, u64 timeout, u32 *addr2, u32 val3);
 u64 ts_ns(const u64 *ts);
 void pty_init(void); void input_init(void); void fb_init(struct bootinfo *); void event_init(void);
 void rng_bytes(void *, u64);
-enum { SIGHUP = 1, SIGINT = 2, SIGQUIT = 3, SIGILL = 4, SIGABRT = 6, SIGBUS = 7, SIGFPE = 8, SIGKILL = 9, SIGSEGV = 11, SIGPIPE = 13, SIGALRM = 14, SIGTERM = 15, SIGCHLD = 17, SIGCONT = 18, SIGSTOP = 19, SIGTSTP = 20, SIGTTIN = 21, SIGTTOU = 22, SIGURG = 23, SIGWINCH = 28 };
+enum { SIGHUP = 1, SIGINT = 2, SIGQUIT = 3, SIGILL = 4, SIGABRT = 6, SIGBUS = 7, SIGFPE = 8, SIGKILL = 9, SIGSEGV = 11, SIGPIPE = 13, SIGALRM = 14, SIGTERM = 15, SIGCHLD = 17, SIGCONT = 18, SIGSTOP = 19, SIGTSTP = 20, SIGTTIN = 21, SIGTTOU = 22, SIGURG = 23, SIGWINCH = 28, SIGSYS = 31 };

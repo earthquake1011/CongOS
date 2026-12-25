@@ -92,7 +92,7 @@ s64 vm_map(struct mm *m, u64 addr, u64 len, u32 prot, u32 flags, struct file *f,
         if (!addr) return -ENOMEM;
     }
     struct vma *v = kzalloc(sizeof *v); if (!v) return -ENOMEM;
-    v->start = addr; v->end = addr + len; v->prot = prot & 7; v->flags = flags & (MAP_SHARED | MAP_PRIVATE); v->off = off;
+    v->start = addr; v->end = addr + len; v->prot = prot & 7; v->flags = flags & (MAP_SHARED | MAP_PRIVATE | MAP_RO); v->off = off;
     if (f && f->ops && f->ops->mmap) {
         v->attr = 0; v->phys = f->ops->mmap(f, off, len, &v->attr);
         if (!v->phys) { kfree(v); return -ENODEV; }
@@ -108,6 +108,7 @@ int vm_protect(struct mm *m, u64 s, u64 len, u32 prot) {
     m->hint = 0; struct vma *v = *link_of(m, s); bool touched = false; u64 at = s;
     for (; v && v->start < e; v = v->next) {
         if (v->start > at) return -ENOMEM;
+        if (prot & PROT_WRITE && v->flags & MAP_RO) { if (touched) flush(m); return -EACCES; }
         if (v->start < s) v = split(v, s);
         if (v->end > e) split(v, e);
         at = v->end; if (v->prot == (prot & 7)) continue;

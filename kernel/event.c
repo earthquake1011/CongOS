@@ -225,14 +225,14 @@ s64 us_pair(int type, int *fd) {
 }
 s64 us_bind(struct file *f, const char *path) {
     struct usock *s = f->priv; char last[256]; if (s->node || !*path) return -EINVAL;
-    struct node *d = path_parent(PROC->cwd, path, last); if (IS_ERR(d)) return d == ERR(EEXIST) ? -EADDRINUSE : (s64)d;
+    struct node *d = path_parent(PROC->fs->cwd, path, last); if (IS_ERR(d)) return d == ERR(EEXIST) ? -EADDRINUSE : (s64)d;
     struct node *o = node_find(d, last); if (o) { node_put(o); node_put(d); return -EADDRINUSE; }
     s->node = node_new(d, last, S_SOCK | 0777); s->node->priv = s; strlcpy(s->path, path, sizeof s->path); node_put(d); return 0;
 }
 s64 us_listen(struct file *f) { struct usock *s = f->priv; if (!s->node) return -EINVAL; s->listening = true; return 0; }
 s64 us_connect(struct file *f, const char *path) {
     struct usock *s = f->priv; if (s->connected) return -EISCONN;
-    struct node *n = path_lookup(PROC->cwd, path, true); if (IS_ERR(n)) return (s64)n;
+    struct node *n = path_lookup(PROC->fs->cwd, path, true); if (IS_ERR(n)) return (s64)n;
     struct usock *l = (n->mode & S_MT) == S_SOCK ? n->priv : 0; node_put(n); if (!l || !l->listening) return -ECONNREFUSED;
     struct usock *c = us_new(s->type); us_link(s, c); struct usock **p = &l->acc; while (*p) p = &(*p)->accnext; *p = c; ev_wake(&l->q); return 0;
 }
@@ -242,5 +242,5 @@ s64 us_accept(struct file *f, u32 fl) {
     struct usock *c = s->acc; s->acc = c->accnext; c->accnext = 0; return fd_install(file_new(&us_ops, c, O_RDWR | (fl & O_NONBLOCK)), fl & O_CLOEXEC, 0);
 }
 s64 us_shutdown(struct file *f, int how) { struct usock *s = f->priv; if (how != 1) s->shut_rd = true; if (how) s->shut_wr = true; ev_wake(&s->q); if (s->peer) ev_wake(&s->peer->q); return 0; }
-int us_peerpid(struct file *f) { struct usock *s = f->priv; return s->peer ? s->peer->pid : 0; }
+int us_peerpid(struct file *f) { struct usock *s = f->priv; int n = s->peer ? s->peer->pid : 0; return !PROC->ns.pid->level ? n : pid_seen(proc_find(n)); }
 void event_init(void) { timer_thread = thread_new("timers", timers, 0); thread_ready(timer_thread); }

@@ -82,9 +82,9 @@ static s64 t_ioctl(struct file *f, u32 c, u64 a) {
     case 0x5402: case 0x5403: case 0x5404: { NEED(36, false); u32 l = t->t.l; memcpy(&t->t, p, 36); if (c == 0x5404) { t->in.r = t->in.w = 0; t->lines = 0; } if ((l ^ t->t.l) & 2) t->lines = t->t.l & 2 ? used(&t->in) != 0 : 0; t->line_start = t->in.w; ev_wake(&t->q); return 0; }
     case 0x5413: NEED(8, true); memcpy(p, t->ws, 8); return 0;
     case 0x5414: NEED(8, false); if (memcmp(t->ws, p, 8)) { memcpy(t->ws, p, 8); if (t->pgrp) sig_pgrp(t->pgrp, SIGWINCH); } return 0;
-    case 0x540f: NEED(4, true); *(int *)p = t->pgrp; return 0;
-    case 0x5410: NEED(4, false); t->pgrp = *(int *)p; return 0;
-    case 0x5429: NEED(4, true); *(int *)p = t->sid; return 0;
+    case 0x540f: NEED(4, true); *(int *)p = pid_num(t->pgrp); return 0;
+    case 0x5410: { NEED(4, false); int g = pid_real(*(int *)p); if (PROC->ns.pid->level) { struct proc *q = procs; while (q && (q->pgid != g || !pid_seen(q))) q = q->next; if (!q) return -EPERM; } t->pgrp = g; return 0; }     // ^C reaches this group
+    case 0x5429: NEED(4, true); *(int *)p = pid_num(t->sid); return 0;
     case 0x540e: acquire(t); return PROC->tty == t ? 0 : -EPERM;
     case 0x5422: if (PROC->tty == t) PROC->tty = 0; return 0;
     case 0x540b: t->in.r = t->in.w = t->line_start = 0; t->lines = 0; return 0;

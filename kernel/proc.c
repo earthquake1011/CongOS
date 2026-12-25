@@ -25,9 +25,9 @@ void proc_switch(struct thread *p, struct thread *n) {
     if (c->cr3 != cr3) { c->cr3 = cr3; write_cr3(cr3); }
     if (n->fpu) { xrstor(n->fpu); wrmsr(0xc0000100, n->fs_base); wrmsr(0xc0000102, n->gs_base); }
 }
-void regs_return(void);
+void regs_return(void); void user_return(struct regs *);
 static void user_start(void *a) {                                   // first run of a new user thread
-    struct regs r = *cur->uregs; kfree(cur->uregs); cur->uregs = 0;
+    struct regs r = *cur->uregs; kfree(cur->uregs); cur->uregs = 0; user_return(&r);       // it may have been killed before it ever ran
     __asm__ volatile("cli"); kernel_unlock();
     __asm__ volatile("mov %0,%%rsp; jmp regs_return" :: "r"(&r));
     __builtin_unreachable();
@@ -35,7 +35,7 @@ static void user_start(void *a) {                                   // first run
 static struct thread *uthread_new(struct proc *p, struct regs *r) {
     struct thread *t = thread_new(p->name, user_start, 0); if (!t) return 0; t->cls = p->cls;
     t->proc = p; t->fpu = fpu_new(); t->uregs = kmalloc(sizeof *r); *t->uregs = *r;
-    t->sibling = p->threads; p->threads = t; p->nthreads++; p->mm->users++; return t;
+    t->cred = cur->cred; t->sec = sec_get(cur->sec); t->sibling = p->threads; p->threads = t; p->nthreads++; p->mm->users++; return t;
 }
 
 struct ehdr { u8 id[16]; u16 type, mach; u32 ver; u64 entry, phoff, shoff; u32 flags; u16 ehsz, phsz, phnum, shsz, shnum, shstr; };
@@ -78,7 +78,7 @@ s64 proc_exec(struct regs *r, const char *path0, char **argv, char **envp) {
     struct ehdr eh, ieh;
     for (int depth = 0;; depth++) {
         if (n) node_put(n);
-        n = path_lookup(p->cwd, path, true); if (IS_ERR(n)) { e = (s64)n; n = 0; goto fail; }
+        n = path_lookup(p->fs->cwd, path, true); if (IS_ERR(n)) { e = (s64)n; n = 0; goto fail; }
         e = -EACCES; if ((n->mode & S_MT) != S_REG || !(n->mode & 0111)) goto fail;
         e = -ENOEXEC; if (node_read(n, &eh, sizeof eh, 0) < 4) goto fail;
         if (eh.id[0] == '#' && eh.id[1] == '!') {                   // script: argv becomes interpreter [arg] path rest...
@@ -102,7 +102,7 @@ s64 proc_exec(struct regs *r, const char *path0, char **argv, char **envp) {
         if (ph[i].type == 1 && eh.phoff >= ph[i].off && eh.phoff < ph[i].off + ph[i].filesz) phva = ph[i].va + eh.phoff - ph[i].off + bias;
         if (ph[i].type == 3) {
             char ip[256] = {0}; node_read(n, ip, MIN(ph[i].filesz, 255), ph[i].off);
-            in = path_lookup(root, ip, true); if (IS_ERR(in)) { e = (s64)in; in = 0; goto fail; }
+            in = path_lookup(p->fs->cwd, ip, true); if (IS_ERR(in)) { e = (s64)in; in = 0; goto fail; }
             e = -ENOEXEC; if (node_read(in, &ieh, sizeof ieh, 0) < (s64)sizeof ieh || memcmp(ieh.id, "\177ELF", 4) || ieh.phnum > 64) goto fail;
             iph = kmalloc(ieh.phnum * sizeof *iph); node_read(in, iph, ieh.phnum * sizeof *iph, ieh.phoff);
             if ((e = load_elf(m, in, &ieh, iph, 0, &ibias, &iend)) < 0) goto fail;
@@ -116,10 +116,10 @@ s64 proc_exec(struct regs *r, const char *path0, char **argv, char **envp) {
     for (struct thread *t = p->threads; t; t = t->sibling) if (t != cur) { t->sigpend |= 1ull << (SIGKILL - 1); thread_wake(t); }
     while (p->nthreads > 1) sleep_ns(100000);
     struct mm *old = p->mm; p->mm = m; m->users = 1; this_cpu()->cr3 = m->cr3; write_cr3(m->cr3); if (old) { old->users--; mm_put(old); }
-    if (p->vfork_done) { p->vfork_done = 0; wake_all(&p->vforkq); }
+    if (p->vforked) { *p->vforked = false; p->vforked = 0; wake_all(&p->vforkq); }
     for (int i = 0; i < p->nfds; i++) if (p->fds[i] && p->cloexec[i]) fd_close(i);
     for (int i = 0; i < 64; i++) if (p->sig[i].handler > 1) p->sig[i] = (struct sigact){0};
-    if (p->exe) node_put(p->exe);
+    cred_exec(); if (p->exe) node_put(p->exe);
     p->exe = n; node_get(n);
     char *bn = strrchr(path, '/'); strlcpy(p->name, bn ? bn + 1 : path, sizeof p->name); strlcpy(cur->name, p->name, sizeof cur->name);
     kfree(p->cmdline); p->cmdlen = MIN(envoff, 2048); p->cmdline = kmalloc(p->cmdlen + 1); memcpy(p->cmdline, s, p->cmdlen);
@@ -149,43 +149,62 @@ fail:
 int proc_class(struct proc *p) { return p->cls; }
 static bool within(struct proc *p, struct proc *top) { for (int i = 0; p && i < 64; p = p->parent, i++) if (p == top) return true; return false; }
 void set_class(struct proc *top, int cls) { for (struct proc *p = procs; p; p = p->next) if (p == top || (p->cls && cls && within(p, top))) { p->cls = cls; for (struct thread *t = p->threads; t; t = t->sibling) if (t->state != T_RUN || t == cur) t->cls = cls; } }   // queued threads change class the next time they are created or woken
-static struct proc *proc_new(struct proc *parent) {
-    struct proc *p = kzalloc(sizeof *p); p->pid = next_pid++; p->parent = parent; p->sig = kzalloc(sizeof(struct sigact) * 65); p->start = now_ns(); p->umask = 022; p->rlim_stack = 8 << 20; p->cls = !parent ? 0 : parent->cls ? parent->cls : 2; nprocs++;
+struct fs *fs_copy(struct fs *o) { struct fs *f = kmalloc(sizeof *f); if (f) { *f = *o; f->refs = 1; node_get(f->root); node_get(f->cwd); } return f; }
+void fs_put(struct fs *f) { if (f && !--f->refs) { node_put(f->root); node_put(f->cwd); kfree(f); } }
+static struct proc *proc_new(struct proc *parent, const struct nsset *ns) {
+    struct proc *p = kzalloc(sizeof *p); p->ns = *ns; if (!p->ns.pid->init) { p->ns.pid->init = p; p->ns.pid->base = next_pid - 1; }
+    p->pid = next_pid++; p->parent = parent; p->sig = kzalloc(sizeof(struct sigact) * 65); p->start = now_ns(); p->rlim_stack = 8 << 20; p->cls = !parent ? 0 : parent->cls ? parent->cls : 2; nprocs++;
     p->next = procs; procs = p; return p;
 }
 static void init_main(void *path) {
     struct proc *p = init_proc = PROC; char *argv[] = {path, 0}, *envp[] = {"PATH=/bin:/usr/bin", "HOME=/root", "TERM=xterm-256color", "USER=root", "LANG=C.UTF-8", "SHELL=/bin/sh", 0};
-    p->cwd = root; node_get(root); p->pgid = p->sid = p->pid;
+    struct fs f0 = {1, root, root, 022}; p->fs = fs_copy(&f0); cred_full(cur); p->pgid = p->sid = p->pid;
     struct file *f = file_open(root, "/dev/kmsg", O_RDWR, 0); f->refs = 3; for (int i = 0; i < 3; i++) fd_install(f, false, 0);
     struct regs r; s64 e = proc_exec(&r, path, argv, envp); if (e < 0) panic("cannot run %s: error %ld", (char *)path, (long)-e);
     __asm__ volatile("cli"); kernel_unlock(); __asm__ volatile("mov %0,%%rsp; jmp regs_return" :: "r"(&r)); __builtin_unreachable();
 }
 void proc_spawn_init(const char *path) {
-    struct proc *p = proc_new(0); struct thread *t = thread_new("init", init_main, (void *)path); t->proc = p; p->threads = t; p->nthreads = 1; t->tid = p->pid; thread_ready(t);
+    struct proc *p = proc_new(0, &ns0); struct thread *t = thread_new("init", init_main, (void *)path); t->proc = p; p->threads = t; p->nthreads = 1; t->tid = p->pid; thread_ready(t);
+}
+// Gives back what a process holds, then the process itself once nobody waits for it.
+static void strip(struct proc *p) {
+    for (int i = 0; i < p->nfds; i++) { struct file *f = p->fds[i]; p->fds[i] = 0; if (f) file_put(f); }
+    kfree(p->fds); kfree(p->cloexec); p->fds = 0; p->cloexec = 0; p->nfds = 0; fs_put(p->fs); p->fs = 0; if (p->exe) node_put(p->exe); p->exe = 0;
+}
+static void proc_free(struct proc *c) {
+    for (struct proc **l = &procs; *l; l = &(*l)->next) if (*l == c) { *l = c->next; break; }
+    if (c->ns.pid->init == c) c->ns.pid->dead = true;
+    nprocs--; ns_put(&c->ns); kfree(c->sig); kfree(c->cmdline); kfree(c);
 }
 s64 do_clone(struct regs *r, u64 fl, u64 sp, int *ptid, int *ctid, u64 tls, int exitsig) {
     struct proc *p = PROC, *c = p; bool thread = fl & 0x10000;
     if (p->cls && (nprocs > MIN(4096, (int)(mem_total >> 19)) || mem_tight(p->cls))) return -EAGAIN;      // a fork bomb runs into this and leaves room for everyone else
+    if (fl & 0x80000 && tls >= USER_TOP) return -EPERM;
+    if (fl & 0x06020080) return -EINVAL;                            // mount, host name, cgroup and clock namespaces: there are none
+    if (thread ? fl & 0x78000000 || p->ns.kids != p->ns.pid : (fl & 0x10000200) == 0x10000200) return -EINVAL;
     if (!thread) {
-        c = proc_new(p); memcpy(c->name, p->name, 16); c->pgid = p->pgid; c->sid = p->sid; c->tty = p->tty; c->umask = p->umask; c->exit_signal = exitsig;
-        if (fl & 0x100) { c->mm = p->mm; p->mm->refs++; } else { mm_lock(p->mm); c->mm = mm_fork(p->mm); mm_unlock(p->mm); if (!c->mm) { for (struct proc **l = &procs; *l; l = &(*l)->next) if (*l == c) { *l = c->next; break; } nprocs--; kfree(c->sig); kfree(c); return -ENOMEM; } }
-        c->cwd = p->cwd; node_get(c->cwd); if ((c->exe = p->exe)) node_get(c->exe);
-        memcpy(c->sig, p->sig, sizeof(struct sigact) * 65); c->cmdline = kmalloc(p->cmdlen + 1); c->cmdlen = p->cmdlen; memcpy(c->cmdline, p->cmdline, p->cmdlen);
+        struct nsset ns; if (p->ns.kids->dead) return -ENOMEM; s64 e = ns_make(fl, true, &ns); if (e) return e;
+        c = proc_new(p, &ns); memcpy(c->name, p->name, 16); c->pgid = p->pgid; c->sid = p->sid; c->tty = p->tty; c->exit_signal = exitsig;
+        if (fl & 0x100) { c->mm = p->mm; p->mm->refs++; } else { mm_lock(p->mm); c->mm = mm_fork(p->mm); mm_unlock(p->mm); if (!c->mm) { proc_free(c); return -ENOMEM; } }
+        if (fl & 0x200) (c->fs = p->fs)->refs++; else c->fs = fs_copy(p->fs);
+        if ((c->exe = p->exe)) node_get(c->exe);
+        memcpy(c->sig, p->sig, sizeof(struct sigact) * 65); if (fl >> 32) for (int i = 0; i < 64; i++) if (c->sig[i].handler > 1) c->sig[i] = (struct sigact){0};     // CLEAR_SIGHAND
+        c->cmdline = kmalloc(p->cmdlen + 1); c->cmdlen = p->cmdlen; memcpy(c->cmdline, p->cmdline, p->cmdlen);
         c->nfds = p->nfds; c->fds = kzalloc(p->nfds * 8 + 8); c->cloexec = kzalloc(p->nfds + 1); memcpy(c->cloexec, p->cloexec, p->nfds);
         for (int i = 0; i < p->nfds; i++) if ((c->fds[i] = p->fds[i])) file_get(c->fds[i]);
     }
     struct regs n = *r; n.rax = 0; if (sp) n.rsp = sp;
-    struct thread *t = uthread_new(c, &n); if (!t) return -ENOMEM;
+    struct thread *t = uthread_new(c, &n); if (!t) { if (!thread) { strip(c); mm_put(c->mm); proc_free(c); } return -ENOMEM; }
     xsave(t->fpu); t->fs_base = fl & 0x80000 ? tls : rdmsr(0xc0000100); t->gs_base = rdmsr(0xc0000102); t->sigmask = cur->sigmask; t->alt_flags = 2;
-    if (!thread) { t->tid = c->pid; t->alt_sp = cur->alt_sp; t->alt_size = cur->alt_size; t->alt_flags = cur->alt_flags; } else t->tid = next_pid++;
-    int id = t->tid;
+    if (!thread) { t->tid = c->pid; t->alt_sp = cur->alt_sp; t->alt_size = cur->alt_size; t->alt_flags = cur->alt_flags; if (fl & 0x10000000) cred_full(t); } else t->tid = next_pid++;
+    int id = pid_num(t->tid), own = t->tid - c->ns.pid->base;       // the new namespace has its own number for it
     if (fl & 0x100000 && ptid && user_ok(ptid, 4, true)) *ptid = id;
     if (fl & 0x200000) t->clear_tid = (u64)ctid;
     if (fl & 0x1000000 && ctid) {                                   // CHILD_SETTID must land in the child's memory
-        if (c->mm == p->mm) { if (user_ok(ctid, 4, true)) *ctid = id; }
-        else if (vm_fault(c->mm, (u64)ctid, true, false)) { u64 *e = pte_get(P2V(c->mm->cr3), (u64)ctid, false); *(int *)((u8 *)P2V(*e & PTE_ADDR) + ((u64)ctid & 0xfff)) = id; }
+        if (c->mm == p->mm) { if (user_ok(ctid, 4, true)) *ctid = own; }
+        else if (!((u64)ctid & 3) && vm_fault(c->mm, (u64)ctid, true, false)) { u64 *e = pte_get(P2V(c->mm->cr3), (u64)ctid, false); *(int *)((u8 *)P2V(*e & PTE_ADDR) + ((u64)ctid & 0xfff)) = own; }
     }
-    if (fl & 0x4000) { c->vfork_done = 1; thread_ready(t); while (c->vfork_done) wait_on(&c->vforkq, 0); }
+    if (fl & 0x4000) { bool wait = true; c->vforked = &wait; thread_ready(t); while (wait) wait_on(&c->vforkq, 0); }          // the child may be gone completely when this returns
     else thread_ready(t);
     return id;
 }
@@ -246,30 +265,33 @@ void do_exit(int code, bool group) {
     if (group && !p->exiting) { p->exiting = true; p->exit_code = code; for (struct thread *o = p->threads; o; o = o->sibling) if (o != t) { o->sigpend |= 1ull << (SIGKILL - 1); thread_wake(o); if (o->last_cpu != (int)this_cpu()->id && o->state == T_RUN) lapic_ipi(cpus[o->last_cpu].lapic, 33); } }
     if (t->clear_tid && user_ok((void *)t->clear_tid, 4, true)) { *(int *)t->clear_tid = 0; futex_wake((u32 *)t->clear_tid, 1, true); futex_wake((u32 *)t->clear_tid, 1, false); }
     for (struct thread **l = &p->threads; *l; l = &(*l)->sibling) if (*l == t) { *l = t->sibling; break; }
-    p->mm->users--; p->utime += t->utime;
+    p->mm->users--; p->utime += t->utime; { struct filter *f = t->sec; t->sec = 0; sec_put(f); }
     if (--p->nthreads) thread_exit();
     if (!p->exiting) p->exit_code = code;
     if (p == init_proc) panic("init exited with status %x", p->exit_code);
-    for (int i = 0; i < p->nfds; i++) if (p->fds[i]) fd_close(i);
-    kfree(p->fds); kfree(p->cloexec); p->fds = 0; p->nfds = 0; node_put(p->cwd); if (p->exe) node_put(p->exe); p->exe = 0;
-    if (p->vfork_done) { p->vfork_done = 0; wake_all(&p->vforkq); }
+    strip(p);
+    if (p->vforked) { *p->vforked = false; p->vforked = 0; wake_all(&p->vforkq); }
     struct mm *m = p->mm; p->mm = 0; this_cpu()->cr3 = kernel_cr3; write_cr3(kernel_cr3); mm_put(m);
     if (p->sid == p->pid && p->tty) sig_pgrp(p->pgid, SIGHUP);
-    for (struct proc *c = procs; c; c = c->next) if (c->parent == p) { c->parent = init_proc; if (c->zombie) ev_wake(&init_proc->childq); }
-    p->zombie = true; if (p->parent) { sig_send(p->parent, SIGCHLD); ev_wake(&p->parent->childq); }
-    kfree(t->fpu); t->fpu = 0; thread_exit();
+    struct pidns *n = p->ns.pid; if (n->init == p) { n->dead = true; for (struct proc *c = procs; c; c = c->next) if (c != p && pid_within(n, c->ns.pid)) sig_send(c, SIGKILL); }     // a namespace ends with its first process
+    while (n->dead && n->up) n = n->up;
+    for (struct proc *c = procs; c; c = c->next) if (c->parent == p) { c->parent = n->init; if (c->onparent) sig_send(c, c->onparent); if (c->zombie) ev_wake(&n->init->childq); }
+    struct proc *up = p->parent; struct sigact *a = up ? &up->sig[SIGCHLD - 1] : 0; p->zombie = true; kfree(t->fpu); t->fpu = 0;
+    if (up && (a->handler == 1 || a->flags & 2)) { t->proc = 0; proc_free(p); } else if (up) sig_send(up, SIGCHLD);        // a parent that ignores SIGCHLD wants no zombies
+    if (up) ev_wake(&up->childq);
+    thread_exit();
 }
 s64 do_wait(int pid, int *status, int opt) {
     for (;;) {
         bool any = false; struct proc *me = PROC;
         for (struct proc **l = &procs, *c; (c = *l); l = &c->next) {
-            if (c->parent != me || (pid > 0 && c->pid != pid) || (pid == 0 && c->pgid != me->pgid) || (pid < -1 && c->pgid != -pid)) continue;
+            if (c->parent != me || (pid > 0 && c->pid != pid_real(pid)) || (pid == 0 && c->pgid != me->pgid) || (pid < -1 && c->pgid != pid_real(-pid))) continue;
             any = true;
             if (c->zombie) {
-                int id = c->pid; if (status) { if (!user_ok(status, 4, true)) return -EFAULT; *status = c->exit_code; }
-                me->utime += c->utime; *l = c->next; nprocs--; kfree(c->sig); kfree(c->cmdline); kfree(c); return id;
+                int id = pid_num(c->pid); if (status) { if (!user_ok(status, 4, true)) return -EFAULT; *status = c->exit_code; }
+                me->utime += c->utime; proc_free(c); return id;
             }
-            if (opt & 2 && c->stopped && !c->reported) { c->reported = true; if (status && user_ok(status, 4, true)) *status = SIGTSTP << 8 | 0x7f; return c->pid; }
+            if (opt & 2 && c->stopped && !c->reported) { c->reported = true; if (status && user_ok(status, 4, true)) *status = SIGTSTP << 8 | 0x7f; return pid_num(c->pid); }
         }
         if (!any) return -ECHILD;
         if (opt & 1) return 0;
@@ -282,13 +304,13 @@ s64 do_wait(int pid, int *status, int opt) {
 #define BIT(s) (1ull << ((s) - 1))
 static bool ignored(struct proc *p, int s) { u64 h = p->sig[s - 1].handler; return h == 1 || (h == 0 && (s == SIGCHLD || s == SIGCONT || s == SIGURG || s == SIGWINCH)); }
 bool sig_pending(void) { struct proc *p = PROC; return p && ((cur->sigpend | p->sigpend) & ~(cur->sigmask & ~(BIT(SIGKILL) | BIT(SIGSTOP)))); }
-static void kick(struct thread *t) { if (t->state == T_BLOCK && !t->proc->vfork_done) thread_wake(t); else if (t != cur && t->state == T_RUN) lapic_ipi(cpus[t->last_cpu].lapic, 33); }
+static void kick(struct thread *t) { if (t->state == T_BLOCK && !t->proc->vforked) thread_wake(t); else if (t != cur && t->state == T_RUN) lapic_ipi(cpus[t->last_cpu].lapic, 33); }
 void sig_send_thread(struct thread *t, int s) { if (ignored(t->proc, s) && !(t->sigmask & BIT(s))) return; t->sigpend |= BIT(s); if (!(t->sigmask & BIT(s)) || s == SIGKILL) kick(t); }
 void sig_send(struct proc *p, int s) {
     if (p->zombie) return;
     if (s == SIGCONT || s == SIGKILL) { if (p->frozen && s == SIGCONT) p->mayeat = true; p->frozen = p->stopped = false; for (struct thread *t = p->threads; t; t = t->sibling) if (t->state == T_BLOCK) thread_wake(t); }
     if (ignored(p, s)) return;
-    if (p == init_proc && !p->sig[s - 1].handler) return;
+    if ((p == init_proc || (p == p->ns.pid->init && s != SIGKILL && s != SIGSTOP)) && !p->sig[s - 1].handler) return;
     p->sigpend |= BIT(s);
     for (struct thread *t = p->threads; t; t = t->sibling) if (!(t->sigmask & BIT(s)) || s == SIGKILL) { kick(t); break; }
 }
@@ -321,11 +343,17 @@ s64 sig_return(struct regs *r) {
     X(r8) X(r9) X(r10) X(r11) X(r12) X(r13) X(r14) X(r15) X(rdi) X(rsi) X(rbp) X(rbx) X(rdx) X(rax) X(rcx) X(rsp) X(rip)
     r->cs = 0x2b; r->ss = 0x23; r->rflags = (f->eflags & 0x50dd5) | 0x202; r->err = -1ull; cur->sigmask = f->mask;
     if (r->rip >= USER_TOP) do_exit(SIGSEGV, true);
-    if (f->fpstate && !(f->fpstate & 63) && user_ok((void *)f->fpstate, fpu_size, false)) {
-        u8 *k = cur->fpu; memcpy(k, (void *)f->fpstate, fpu_size);
+    u64 fp = f->fpstate; if (fp && !(fp & 63) && user_ok((void *)fp, fpu_size, false)) {                                 // read once: other threads can change it meanwhile
+        u8 *k = cur->fpu; memcpy(k, (void *)fp, fpu_size);
         *(u32 *)(k + 24) &= 0xffff; *(u64 *)(k + 512) &= xcr0; memset(k + 520, 0, 56); xrstor(k);     // never trust the header
     }
     return r->rax;
+}
+// A filter answered "trap": the handler sees the registers as they were and may put a result into them. False when nobody would handle it.
+bool sig_sys(struct regs *r, int data) {
+    struct sigact *a = &PROC->sig[SIGSYS - 1]; if (a->handler < 2 || cur->sigmask & BIT(SIGSYS)) return false;
+    u64 nr = r->rax, ip = r->rip; deliver(r, SIGSYS, a, ip, 0);
+    struct sigframe *f = (void *)r->rsp; f->si_errno = data; f->si_code = 1; f->si_rest[0] = (nr & 0xffffffff) | 0xc000003eull << 32; return true;
 }
 extern bool asleep;
 void user_return(struct regs *r) {
