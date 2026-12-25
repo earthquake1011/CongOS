@@ -1,35 +1,6 @@
 // PNG (all colour types, non-interlaced), baseline and progressive JPEG, 24/32-bit BMP.
 #include "gfx.h"
-struct bits { const u8 *p, *e; u32 b; int n; };
-static u32 need(struct bits *s, int n) { while (s->n < n) { s->b |= (u32)(s->p < s->e ? *s->p : 0) << s->n; s->p++; s->n += 8; } u32 v = s->b & ((1u << n) - 1); return v; }
-static u32 getb(struct bits *s, int n) { if (!n) return 0; u32 v = need(s, n); s->b >>= n; s->n -= n; return v; }
-struct huff { u16 count[16], sym[288]; };
-static void hbuild(struct huff *h, const u8 *l, int n) { u16 o[16]; memset(h->count, 0, 32); for (int i = 0; i < n; i++) h->count[l[i]]++; h->count[0] = 0; o[1] = 0; for (int i = 1; i < 15; i++) o[i + 1] = o[i] + h->count[i]; for (int i = 0; i < n; i++) if (l[i]) h->sym[o[l[i]]++] = i; }
-static int hget(struct bits *s, struct huff *h) { int c = 0, f = 0, i = 0; for (int l = 1; l < 16; l++) { c |= getb(s, 1); int n = h->count[l]; if (c - n < f) return h->sym[i + c - f]; i += n; f = (f + n) << 1; c <<= 1; } return -1; }
-s64 inflate(const u8 *in, u64 n, u8 *out, u64 cap) {                // raw deflate; returns bytes written or -1
-    static const u16 lb[] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}, db[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
-    static const u8 le[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}, ord[] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
-    struct bits s = {in, in + n, 0, 0}; u64 o = 0; struct huff L, D; int last;
-    do {
-        last = getb(&s, 1); int t = getb(&s, 2);
-        if (t == 0) { s.p -= s.n / 8; s.b = 0; s.n = 0; if (s.p + 4 > s.e) return -1; u32 l = s.p[0] | s.p[1] << 8; s.p += 4; if (s.p + l > s.e || o + l > cap) return -1; memcpy(out + o, s.p, l); o += l; s.p += l; continue; }
-        u8 l[320] = {0}; if (t == 3) return -1;
-        if (t == 1) { for (int i = 0; i < 288; i++) l[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8; hbuild(&L, l, 288); memset(l, 5, 30); hbuild(&D, l, 30); }
-        else {
-            int nl = getb(&s, 5) + 257, nd = getb(&s, 5) + 1, nc = getb(&s, 4) + 4; for (int i = 0; i < nc; i++) l[ord[i]] = getb(&s, 3); hbuild(&L, l, 19); memset(l, 0, 19);
-            for (int i = 0; i < nl + nd;) { int c = hget(&s, &L), r = 1, v = 0; if (c < 0) return -1; if (c < 16) v = c; else if (c == 16) { if (!i) return -1; v = l[i - 1]; r = 3 + getb(&s, 2); } else r = c == 17 ? 3 + getb(&s, 3) : 11 + getb(&s, 7); if (i + r > nl + nd) return -1; while (r--) l[i++] = v; }
-            hbuild(&D, l + nl, nd); hbuild(&L, l, nl);
-        }
-        for (;;) {
-            int c = hget(&s, &L); if (c < 0 || s.p > s.e + 8) return -1;
-            if (c < 256) { if (o >= cap) return -1; out[o++] = c; continue; }
-            if (c == 256) break;
-            c -= 257; if (c > 28) return -1; u32 len = lb[c] + getb(&s, le[c]); int d = hget(&s, &D); if (d < 0 || d > 29) return -1; int de = d < 2 ? 0 : d / 2 - 1; u32 dist = db[d] + getb(&s, de); if (dist > o || o + len > cap) return -1;
-            for (; len--; o++) out[o] = out[o - dist];
-        }
-    } while (!last);
-    return o;
-}
+s64 inflate(const u8 *in, u64 n, u8 *out, u64 cap);
 static u32 be32(const u8 *p) { return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static bool png(const u8 *d, u64 n, surf *o) {
     u32 w = 0, h = 0; int bpp = 0, ct = 0, bd = 0; u8 *z = malloc(n); u64 zn = 0; u32 pal[256]; for (int i = 0; i < 256; i++) pal[i] = 0xff000000;

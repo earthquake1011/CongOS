@@ -1,4 +1,4 @@
-serial 1798201887
+serial 1798204637
 
 name claude
 version latest
@@ -9,6 +9,20 @@ url https://downloads.claude.ai/claude-code-releases
 platform linux-x64-musl
 file /usr/lib/claude/claude
 link /usr/bin/claude
+
+name firefox
+version latest
+about Web browser
+needs desktop-support
+kind alpine
+packages firefox font-noto mailcap
+
+name desktop-support
+version 2
+about Keyboard layout and helpers for programs with windows
+kind tar
+url https://raw.githubusercontent.com/earthquake1011/CongOS/main/packages/files/desktop-support.tar.gz
+sha256 b278608e15fcf7b7ccf7edb27e590f0f983eb85165974aed5766276522120d76
 
 name bash
 version 5.2.26-r0

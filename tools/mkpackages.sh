@@ -11,9 +11,12 @@ docker run --rm -v "$PWD/build/pk:/out" alpine:3.20 sh -c '
   cp -L /bin/bash /out/bash/bin/; cp -L /usr/lib/libreadline.so.8 /usr/lib/libncursesw.so.6 /out/bash/usr/lib/; cp -L /etc/terminfo/x/xterm-256color /out/bash/etc/terminfo/x/; note bash bash readline libncursesw; ver bash > /out/bash.version
   for p in musl bash; do tar -C /out/$p --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf /out/$p.tar . 2>/dev/null || { apk add -q tar; tar -C /out/$p --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf /out/$p.tar .; }; gzip -9n /out/$p.tar; rm -rf /out/$p; done; chown -R '"$(id -u):$(id -g)"' /out'
 cp build/pk/*.tar.gz packages/files/
+D=build/pk/desktop; mkdir -p $D; cp -r packages/desktop-support/. $D/; tar -C $D --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -9n > packages/files/desktop-support.tar.gz; rm -rf $D
 sum() { sha256sum "packages/files/$1.tar.gz" | cut -d' ' -f1; }
 { echo "serial ${SERIAL:-$(date +%s)}"
   printf '\nname claude\nversion latest\nabout Claude Code, the AI coding assistant from Anthropic\nneeds musl bash\nkind claude\nurl %s\nplatform linux-x64-musl\nfile /usr/lib/claude/claude\nlink /usr/bin/claude\n' "${CLAUDE_URL:-https://downloads.claude.ai/claude-code-releases}"
+  printf '\nname firefox\nversion latest\nabout Web browser\nneeds desktop-support\nkind alpine\npackages firefox font-noto mailcap\n'
+  printf '\nname desktop-support\nversion 2\nabout Keyboard layout and helpers for programs with windows\nkind tar\nurl %s/desktop-support.tar.gz\nsha256 %s\n' "${FILES_URL:-$url}" "$(sum desktop-support)"
   printf '\nname bash\nversion %s\nabout The GNU shell, for scripts that need it\nneeds musl\nkind tar\nurl %s/bash.tar.gz\nsha256 %s\n' "$(cat build/pk/bash.version)" "${FILES_URL:-$url}" "$(sum bash)"
   printf '\nname musl\nversion %s\nabout C library that lets CongOS run programs made for Linux\nkind tar\nurl %s/musl.tar.gz\nsha256 %s\n' "$(cat build/pk/musl.version)" "${FILES_URL:-$url}" "$(sum musl)"; } > "${OUT:-packages}/catalogue"
 openssl pkeyutl -sign -inkey "$key" -rawin -in "${OUT:-packages}/catalogue" | xxd -p -c 64 > "${OUT:-packages}/catalogue.sig"; ls -l packages/files; cat "${OUT:-packages}/catalogue.sig"

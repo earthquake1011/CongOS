@@ -210,6 +210,7 @@ bool page_fault(struct regs *r, u64 addr) {
     kprintf("%s[%d]: bad address %lx in a system call, rip %lx\n", PROC->name, PROC->pid, addr, r->rip);
     do_exit(SIGSEGV, true);
 }
+bool vm_shared(struct mm *m, u64 a, u64 *obj, u64 *off) { struct vma *v = find(m, a); if (!v || v->start > a) return false; if (v->flags & MAP_SHARED && v->node) { *obj = (u64)v->node; *off = v->off + a - v->start; } return true; }   // identity of a word in shared memory
 bool vm_mapped(struct mm *m, u64 a) { struct vma *v = find(m, a); return v && v->start <= a; }
 bool user_ok(const void *ptr, u64 len, bool write) {
     u64 a = (u64)ptr, e = a + len; if (!len) return true;

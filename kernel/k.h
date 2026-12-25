@@ -89,10 +89,10 @@ struct thread {
     u64 kstack; struct thread *next;      // run queue or wait queue link
     struct waitq *wq; u64 wake_at; int state; bool timed_out, in_sleepers, held;
     struct thread *sleep_next;
-    int tid, last_cpu, pin; u8 cls; u64 ran; struct proc *proc; struct thread *sibling;
+    int tid, last_cpu, pin; u8 cls; u64 ran, call[5], since; struct proc *proc; struct thread *sibling;
     u64 fs_base, gs_base; void *fpu; struct regs *uregs;
     u64 sigmask, sigpend, saved_mask; bool restore_mask; u64 clear_tid, robust; u64 alt_sp, alt_size; u32 alt_flags;
-    u64 futex_key; u64 utime; char name[16];
+    u64 futex_key, futex_obj; u64 utime; char name[16];
     void (*fn)(void *); void *arg;
 };
 enum { T_RUN, T_BLOCK, T_DEAD };

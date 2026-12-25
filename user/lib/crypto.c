@@ -33,6 +33,12 @@ void hmac(int l, const u8 *key, int kl, const void *d, u64 n, u8 *o) {
     int B = l == 32 ? 64 : 128; u8 k[128] = {0}, a[128], in[64]; if (kl > B) hash(l, key, kl, k); else memcpy(k, key, kl);
     for (int pass = 0; pass < 2; pass++) { for (int i = 0; i < B; i++) a[i] = k[i] ^ (pass ? 0x5c : 0x36); const void *m = pass ? in : d; u64 ml = pass ? (u64)l : n; if (l == 32) { sha256 s; sha256_init(&s); sha256_add(&s, a, B); sha256_add(&s, m, ml); sha256_end(&s, pass ? o : in); } else { sha512 s; sha512_init(&s, l); sha512_add(&s, a, B); sha512_add(&s, m, ml); sha512_end(&s, pass ? o : in); } }
 }
+void sha1(const void *d, u64 n, u8 *o) {
+    u32 h[5] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0}; const u8 *p = d; u8 z[128] = {0}; u64 full = n / 64, tail = n % 64; memcpy(z, p + full * 64, tail); z[tail] = 0x80; int tb = tail < 56 ? 1 : 2; pb64(z + tb * 64 - 8, n * 8);
+#define RL(x, k) ((x) << (k) | (x) >> (32 - (k)))
+    for (u64 i = 0; i < full + tb; i++) { const u8 *q = i < full ? p + i * 64 : z + (i - full) * 64; u32 w[80], a = h[0], b = h[1], c = h[2], e = h[3], f = h[4]; for (int j = 0; j < 16; j++) { u32 v; memcpy(&v, q + j * 4, 4); w[j] = __builtin_bswap32(v); } for (int j = 16; j < 80; j++) w[j] = RL(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1); for (int j = 0; j < 80; j++) { u32 t = RL(a, 5) + f + w[j] + (j < 20 ? ((b & c) | (~b & e)) + 0x5a827999 : j < 40 ? (b ^ c ^ e) + 0x6ed9eba1 : j < 60 ? ((b & c) | (b & e) | (c & e)) + 0x8f1bbcdc : (b ^ c ^ e) + 0xca62c1d6); f = e; e = c; c = RL(b, 30); b = a; a = t; } h[0] += a; h[1] += b; h[2] += c; h[3] += e; h[4] += f; }
+    for (int i = 0; i < 5; i++) { u32 v = __builtin_bswap32(h[i]); memcpy(o + i * 4, &v, 4); }
+}
 // ---------------------------------------------------------------- AES-GCM with AES-NI and carry-less multiplication. GHASH is computed as POLYVAL (RFC 8452, appendix A).
 #define V __m128i
 #define LD(p) _mm_loadu_si128((const V *)(p))
@@ -103,6 +109,7 @@ static void mgf(int hl, const u8 *seed, u8 *o, int n) { u8 b[68], h[64]; memcpy(
 bool rsa_verify(const u8 *n, int nl, const u8 *e, int el, int hl, bool pss, const u8 *dg, const u8 *sig, int sl) {
     while (nl && !*n) n++, nl--; while (el && !*e) e++, el--; if (nl < 256 || nl > ML * 8 || el < 1 || el > 4 || sl != nl || !(n[nl - 1] & 1) || !(e[el - 1] & 1) || (el == 1 && *e < 3)) return false;
     static mod m; int k = (nl + 7) / 8; frombe(m.n, k, n, nl); mod_init(&m, k); u64 s[ML], x[1], one[ML] = {1}; frombe(s, k, sig, sl); if (cmpn(s, m.n, k) >= 0) return false; frombe(x, 1, e, el); mmul(&m, s, s, m.rr); mpow(&m, s, s, x, 64 - __builtin_clzll(x[0])); mmul(&m, s, s, one); u8 em[ML * 8]; tobe(em, nl, s);
+    if (!pss && hl == 20) { static const u8 pre[] = {0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14}; u8 w[ML * 8]; memset(w, 0xff, nl); w[0] = 0; w[1] = 1; w[nl - 36] = 0; memcpy(w + nl - 35, pre, 15); memcpy(w + nl - 20, dg, 20); return !memcmp(w, em, nl); }
     if (!pss) { static const u8 pre[] = {0x30, 0, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0, 0x05, 0x00, 0x04, 0}; u8 w[ML * 8]; int t = 19 + hl; if (nl < t + 11) return false; memset(w, 0xff, nl); w[0] = 0; w[1] = 1; w[nl - t - 1] = 0; u8 *p = w + nl - t; memcpy(p, pre, 19); p[1] = 17 + hl; p[14] = hl == 32 ? 1 : hl == 48 ? 2 : 3; p[18] = hl; memcpy(p + 19, dg, hl); return !memcmp(w, em, nl); }
     int bits = nl * 8 - __builtin_clz((u32)n[0] << 24) - 1, l = (bits + 7) / 8; u8 *p = em + nl - l; if (l < nl && em[0]) return false; if (l < 2 * hl + 2 || p[l - 1] != 0xbc) return false; u8 top = 0xff >> (8 * l - bits); if (p[0] & ~top) return false; int db = l - hl - 1; u8 *h = p + db; mgf(hl, h, p, db); p[0] &= top; for (int i = 0; i < db - hl - 1; i++) if (p[i]) return false; if (p[db - hl - 1] != 1) return false;   // TLS and X.509 use a salt as long as the hash
     u8 b[8 + 128] = {0}, r[64]; memcpy(b + 8, dg, hl); memcpy(b + 8 + hl, p + db - hl, hl); hash(hl, b, 8 + 2 * hl, r); return !memcmp(r, h, hl);

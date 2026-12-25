@@ -1,0 +1,2 @@
+{"policies": {"OverrideFirstRunPage": "", "OverridePostUpdatePage": "", "DontCheckDefaultBrowser": true, "SkipTermsOfUse": true, "UserMessaging": {"SkipOnboarding": true, "Locked": false}, "DisableAppUpdate": true,
+ "Preferences": {"gfx.webrender.software": {"Value": true, "Status": "default"}, "browser.startup.homepage_override.mstone": {"Value": "ignore", "Status": "default"}}}}

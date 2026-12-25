@@ -1,0 +1,9 @@
+#!/bin/sh
+# CongOS has no namespaces yet, so this stand-in for bubblewrap runs GTK's image loader without a sandbox.
+while [ $# -gt 0 ]; do case "$1" in
+  --setenv) export "$2=$3"; shift 3;;
+  --ro-bind|--ro-bind-try|--bind|--bind-try|--dev-bind|--symlink) shift 3;;
+  --chdir|--dev|--tmpfs|--seccomp|--proc|--dir|--unsetenv) shift 2;;
+  --*) shift;;
+  *) break;; esac; done
+exec "$@"

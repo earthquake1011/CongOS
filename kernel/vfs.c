@@ -41,7 +41,8 @@ static struct node *walk(struct node *base, const char *p, bool follow, char *la
         else if (!(c = node_find(n, part))) { node_put(n); return ERR(ENOENT); }
         if ((c->mode & S_MT) == S_LNK && (*rest || follow)) {
             if (depth > 16) { node_put(c); node_put(n); return ERR(ELOOP); }
-            struct node *t = walk(n, c->link, true, 0, depth + 1); node_put(c);
+            struct node *t = link_target(c); if (t) node_get(t); else t = walk(n, c->link, true, 0, depth + 1);
+            node_put(c);
             if (IS_ERR(t)) { node_put(n); return t; }
             c = t;
         }

@@ -6,10 +6,19 @@
 int telex_word(const char *raw, int n, u32 *out);
 typedef struct cl { int fd; u32 *map; u64 maplen; surf s; rect r; char title[64], icon[32]; bool mapped, min, max; rect old; struct cl *below; int off; char part[sizeof(msg)]; } cl;   // r is the content area
 static cl *top; static surf fb, back, wall, glass; static int W, H, mx, my, btn, mods; static bool bgr, vi, menu, ctx, caps; static rect dmg[16]; static int ndmg; static int lsock, inp; static cl *drag, *grab; static int dragmode, ox, oy; static rect dr0; static int ctxx, ctxy; static u64 lastclick; static int lx, ly;
-static struct { const char *name, *icon; char *argv[5]; } apps[] = {{"Files", "folder", {"files", 0}}, {"Terminal", "term", {"term", 0}}, {"Text Editor", "edit", {"edit", 0}}, {"Claude Code", "claude", {"term", "sh", "-c", "cd /D; [ -x /usr/bin/claude ] || install claude; claude; exec sh", 0}}, {"Task Manager", "tasks", {"tasks", 0}}, {"Settings", "gear", {"settings", 0}}};
+static struct { const char *name, *icon; char *argv[5]; surf img; } apps[40] = {{"Files", "folder", {"files", 0}}, {"Terminal", "term", {"term", 0}}, {"Text Editor", "edit", {"edit", 0}}, {"Claude Code", "claude", {"term", "sh", "-c", "cd /D; [ -x /usr/bin/claude ] || install claude; claude; exec sh", 0}}, {"Task Manager", "tasks", {"tasks", 0}}, {"Settings", "gear", {"settings", 0}}}; static int napps = 6;
 static struct { char name[128]; const char *icon; } ic[64]; static int nic, icsel = -1;
 #define SH 30                                                       // how far window shadows reach
 static rect pad(rect m) { return (rect){m.x - SH, m.y - SH, m.w + 2 * SH, m.h + 2 * SH}; }
+// Programs that bring a .desktop file (anything from "install") join the menu and the search.
+static u64 appsat; static int nbuilt; static void pic(surf *s, int x, int y, int z, const surf *m) { for (int j = 0; j < z; j++) for (int i = 0; i < z; i++) { int x0 = i * m->w / z, x1 = MAX((i + 1) * m->w / z, x0 + 1), y0 = j * m->h / z, y1 = MAX((j + 1) * m->h / z, y0 + 1); u32 a = 0, r = 0, g = 0, b = 0, c = 0; for (int v = y0; v < y1; v++) for (int u = x0; u < x1; u++) { u32 p = m->px[(s64)v * m->stride + u], k = p >> 24; a += k; r += (p >> 16 & 255) * k; g += (p >> 8 & 255) * k; b += (p & 255) * k; c++; } if (a) fill(s, (rect){x + i, y + j, 1, 1}, a / c << 24 | r / a << 16 | g / a << 8 | b / a); } }
+static void icon_any(surf *s, int x, int y, int z, const char *n) { if (*n == '#') pic(s, x, y, z, &apps[n[1] - 'A'].img); else icon_draw(s, x, y, z, n); }
+static void load_apps(void) {
+    struct stat st; if (!nbuilt) nbuilt = napps; u64 t = stat("/usr/share/applications", &st) < 0 ? 1 : (u64)st.mtime * 1000000000 + st.mtn; if (t == appsat) return; appsat = t; napps = nbuilt; struct stat fx; if (stat("/usr/bin/firefox", &fx) < 0) { int k = napps++; apps[k].name = "Get Firefox"; apps[k].icon = "globe"; apps[k].argv[0] = "term"; apps[k].argv[1] = "sh"; apps[k].argv[2] = "-c"; apps[k].argv[3] = "install firefox && echo Firefox is now in the menu.; exec sh"; apps[k].argv[4] = 0; }
+    int f = open("/usr/share/applications", O_RDONLY | O_DIRECTORY, 0); if (f < 0) return; char b[8192]; s64 r;
+    while ((r = getdents(f, b, sizeof b)) > 0) for (s64 i = 0; i < r && napps < 24;) { struct dirent *d = (void *)(b + i); i += d->reclen; char p[400], nm[64] = "", ex[300] = "", ic[100] = ""; bool hide = false, term = false, in = false; if (!strstr(d->name, ".desktop")) continue; snprintf(p, sizeof p, "/usr/share/applications/%s", d->name); char *x = read_file(p, 0); for (char *l = x; l && *l;) { char *e = strchr(l, '\n'); if (e) *e = 0; if (*l == '[') in = !strcmp(l, "[Desktop Entry]"); if (in) { if (!strncmp(l, "Name=", 5)) strlcpy(nm, l + 5, 64); if (!strncmp(l, "Exec=", 5)) strlcpy(ex, l + 5, 300); if (!strncmp(l, "Icon=", 5)) strlcpy(ic, l + 5, 100); hide |= !strncmp(l, "NoDisplay=true", 14) || !strncmp(l, "Hidden=true", 11); term |= !strncmp(l, "Terminal=true", 13); } if (!e) break; l = e + 1; } free(x); if (hide || !*nm || !*ex) continue;
+        char *o = ex; for (char *q = ex; *q; q++) if (*q == '%' && q[1]) q++; else *o++ = *q; *o = 0; int k = napps++; apps[k].name = strdup(nm); apps[k].argv[0] = term ? "term" : "wayrun"; apps[k].argv[1] = "sh"; apps[k].argv[2] = "-c"; char c[340]; snprintf(c, sizeof c, "cd /D; exec %s", ex); apps[k].argv[3] = strdup(c); apps[k].argv[4] = 0; apps[k].icon = term ? "term" : "file"; static const char *sz[] = {"128x128", "64x64", "48x48", "256x256", "32x32"}; for (int z = 0; z < 6; z++) { if (z < 5) { if (*ic == '/') strlcpy(p, ic, sizeof p); else snprintf(p, sizeof p, "/usr/share/icons/hicolor/%s/apps/%s.png", sz[z], ic); } else snprintf(p, sizeof p, "/usr/share/pixmaps/%s.png", ic); if (image_load(p, &apps[k].img)) { static char tag[40][3]; tag[k][0] = '#'; tag[k][1] = 'A' + k; apps[k].icon = tag[k]; break; } } }
+    close(f); }
 static rect screen(void) { return (rect){0, 0, W, H}; }
 static void damage(rect r) {
     r = rect_and(r, screen()); if (!r.w) return;
@@ -24,7 +33,7 @@ static rect panel(void) { return (rect){0, H - PANEL_H, W, PANEL_H}; }
 static rect logo(void) { return (rect){8, H - PANEL_H + 6, 40, 36}; }
 static rect sbox(void) { return (rect){56, H - PANEL_H + 6, MIN(260, W / 5), 36}; }
 static rect langr(void) { return (rect){W - 138, H - PANEL_H + 11, 34, 26}; }
-static rect menur(void) { return (rect){8, H - PANEL_H - 8 - (NELEM(apps) + 3) * 40 - 8, 250, (NELEM(apps) + 3) * 40 + 8}; }
+static rect menur(void) { return (rect){8, H - PANEL_H - 8 - (napps + 3) * 40 - 8, 250, (napps + 3) * 40 + 8}; }
 static const char *ctxi[] = {"New Folder", "Open Terminal", "Change Wallpaper", "Settings"};
 static rect ctxr(void) { return (rect){MIN(ctxx, W - 200), MIN(ctxy, H - PANEL_H - 140), 196, 8 + 4 * 32}; }
 static void task_layout(int i, rect *r) { int n = 0; for (cl *c = top; c; c = c->below) n += c->mapped; rect b = sbox(); int x = b.x + b.w + 10, w = n ? MIN(180, (W - 150 - x) / n) : 0; *r = (rect){x + i * w, H - PANEL_H + 6, w - 6, 36}; }
@@ -51,9 +60,9 @@ static void draw_win(surf *s, cl *c, bool act) {
     if (c->s.h < c->r.h) fill(s, (rect){c->r.x, c->r.y + c->s.h, c->r.w, c->r.h - c->s.h}, C_BG);
     if (!c->max) { round_corners(s, f, RAD, cs, true); round_frame(s, f, RAD, act ? 0x50ffffff : 0x28ffffff); }
 }
-static void draw_rows(surf *s, rect m, int n, int rh, const char *(*name)(int), const char *(*icon)(int)) { shadow(s, m, SH, 150); glassy(s, m, 12, 0xc81b1f27); for (int i = 0; i < n; i++) { rect r = {m.x + 6, m.y + 4 + i * rh, m.w - 12, rh}; if (rect_has(r, mx, my)) round_rect(s, (rect){r.x, r.y + 1, r.w, r.h - 2}, 7, 0x24ffffff); const char *ic = icon ? icon(i) : 0; if (ic) icon_draw(s, r.x + 8, r.y + (rh - 24) / 2, 24, ic); text(s, f_sans, 14, r.x + (ic ? 44 : 12), r.y + rh / 2 + 5, C_TEXT, name(i)); } }
-static const char *mname(int i) { return i < NELEM(apps) ? apps[i].name : (const char *[]){"Sleep", "Restart", "Shut Down"}[i - NELEM(apps)]; }
-static const char *micon(int i) { return i < NELEM(apps) ? apps[i].icon : "power"; } static const char *cname(int i) { return ctxi[i]; }
+static void draw_rows(surf *s, rect m, int n, int rh, const char *(*name)(int), const char *(*icon)(int)) { shadow(s, m, SH, 150); glassy(s, m, 12, 0xc81b1f27); for (int i = 0; i < n; i++) { rect r = {m.x + 6, m.y + 4 + i * rh, m.w - 12, rh}; if (rect_has(r, mx, my)) round_rect(s, (rect){r.x, r.y + 1, r.w, r.h - 2}, 7, 0x24ffffff); const char *ic = icon ? icon(i) : 0; if (ic) icon_any(s, r.x + 8, r.y + (rh - 24) / 2, 24, ic); text(s, f_sans, 14, r.x + (ic ? 44 : 12), r.y + rh / 2 + 5, C_TEXT, name(i)); } }
+static const char *mname(int i) { return i < napps ? apps[i].name : (const char *[]){"Sleep", "Restart", "Shut Down"}[i - napps]; }
+static const char *micon(int i) { return i < napps ? apps[i].icon : "power"; } static const char *cname(int i) { return ctxi[i]; }
 // --- search: apps, settings, open windows, folders, files, and text inside files
 static const struct { const char *name, *tab, *icon, *words; } sets[] = {
     {"Wallpaper", "wallpaper", "image", "background desktop picture theme hinh nen anh nen giao dien personalization"}, {"Display", "display", "desktop", "screen resolution graphics man hinh do phan giai monitor"}, {"Storage", "storage", "drive", "disk space drive o dia o cung dung luong bo nho luu tru free"},
@@ -69,8 +78,8 @@ static int words(char *b, char **w) { int n = 0; for (char *p = b; *p && n < 8;)
 static int by_path(const char *p) { for (int i = 1; i < nsix; i++) { const char *s = strrchr(p, '/'); char t[600]; if (!s || strcmp(s + 1, snames + six[i].name)) continue; index_path(i, t, sizeof t); if (!strcmp(t, p)) return i; } return -1; }
 static void search_run(void) {
     char b[200], *w[8]; fold(q, b, sizeof b); int nw = words(b, w), sc; nrs = ssel = stop_ = 0; cstop(); cat_ = 0; index_refresh();
-    if (!nw) { for (int i = 0; i < nrecent; i++) { int k = by_path(recent[i]); if (k > 0) add_res((six[k].mode & S_MT) == S_DIR ? R_DIR : R_FILE, k, 1000 - i); } for (int i = 0; i < NELEM(apps); i++) add_res(R_APP, i, 500 - i); return; }
-    char t[1300], fn[1300]; for (int i = 0; i < NELEM(apps); i++) { fold(apps[i].name, fn, 200); if ((sc = match_score(fn, w, nw))) add_res(R_APP, i, sc + 90); else if ((sc = match_score(akeys[i], w, nw))) add_res(R_APP, i, sc + 40); }
+    if (!nw) { for (int i = 0; i < nrecent; i++) { int k = by_path(recent[i]); if (k > 0) add_res((six[k].mode & S_MT) == S_DIR ? R_DIR : R_FILE, k, 1000 - i); } for (int i = 0; i < napps; i++) add_res(R_APP, i, 500 - i); return; }
+    char t[1300], fn[1300]; for (int i = 0; i < napps; i++) { fold(apps[i].name, fn, 200); if ((sc = match_score(fn, w, nw))) add_res(R_APP, i, sc + 90); else if (i < NELEM(akeys) && (sc = match_score(akeys[i], w, nw))) add_res(R_APP, i, sc + 40); }
     for (int i = 0; i < NELEM(sets); i++) { fold(sets[i].name, fn, 200); if ((sc = match_score(fn, w, nw))) add_res(R_SET, i, sc + 70); else if ((sc = match_score(sets[i].words, w, nw))) add_res(R_SET, i, sc + 35); }
     for (cl *c = top; c; c = c->below) if (c->mapped) { fold(c->title, fn, 200); if ((sc = match_score(fn, w, nw))) add_res(R_WIN, c->fd, sc + 50); }
     bool dots = *q == '.';
@@ -86,7 +95,7 @@ static void content_start(void) {                                    // a child 
     close(p[1]); cpipe = p[0];
 }
 static void content_read(void) { int v[32]; s64 n = read(cpipe, v, sizeof v); if (n <= 0) { close(cpipe); cpipe = -1; return; } for (int i = 0; i < n / 4; i++) { bool dup = false; for (int k = 0; k < nrs; k++) dup |= rs[k].kind >= R_DIR && rs[k].idx == v[i]; if (!dup) add_res(R_TEXT, v[i], 0); } damage(pad(sr())); }
-static void sopen_set(bool on) { if (sopen == on) return; sopen = on; if (on) { q[0] = 0; chip = 0; search_run(); } else cstop(); damage(pad(sr())); damage(panel()); }
+static void sopen_set(bool on) { if (sopen == on) return; sopen = on; if (on) { load_apps(); q[0] = 0; chip = 0; search_run(); } else cstop(); damage(pad(sr())); damage(panel()); }
 static void remember(const char *p) { int i = 0; while (i < nrecent && strcmp(recent[i], p)) i++; if (i == nrecent && nrecent < 16) nrecent++; if (i == 16) i = 15; memmove(recent + 1, recent, i * sizeof *recent); strlcpy(recent[0], p, 300); mkdir("/root/.config", 0755); int f = open("/root/.config/recent", O_WRONLY | O_CREAT | O_TRUNC, 0600); for (i = 0; i < nrecent; i++) dprintf(f, "%s\n", recent[i]); close(f); }
 static void raise(cl *);
 static void sgo(int i, bool where) {
@@ -109,7 +118,7 @@ static void draw_search(surf *s) {
     for (int i = stop_; i < nrs && i < stop_ + srows(); i++) {
         rect r = {m.x + 8, m.y + 50 + (i - stop_) * 54, m.w - 16, 52}; bool h = rect_has(r, mx, my); if (i == ssel) { round_rect(s, r, 9, 0x384c8dff); round_rect(s, (rect){r.x, r.y + 14, 3, 24}, 1, C_ACC); } else if (h) round_rect(s, r, 9, 0x18ffffff);
         char sub[400], t[1300]; const char *nm = "", *ic = "file"; struct res *e = &rs[i]; if (e->kind == R_APP) { nm = apps[e->idx].name; ic = apps[e->idx].icon; strlcpy(sub, "App", sizeof sub); } else if (e->kind == R_SET) { nm = sets[e->idx].name; ic = sets[e->idx].icon; strlcpy(sub, "Setting", sizeof sub); } else if (e->kind == R_WIN) { for (cl *c = top; c; c = c->below) if (c->fd == e->idx) { nm = c->title; ic = c->icon; } strlcpy(sub, "Open window", sizeof sub); } else { nm = snames + six[e->idx].name; ic = file_icon(nm, six[e->idx].mode); index_path(six[e->idx].parent, t, sizeof t); path_show(t, sub, sizeof sub); }
-        icon_draw(s, r.x + 12, r.y + 10, 32, ic); const char *kd = e->kind == R_FILE && !strcmp(sub, "A: › bin") ? "Command" : kinds[e->kind]; int kw = text_w(f_sans, 12, kd, -1); surf c = surf_clip(*s, (rect){r.x, r.y, r.w - kw - 28, r.h}); text(&c, f_bold, 14, r.x + 56, r.y + 23, C_TEXT, nm); text(&c, f_sans, 12, r.x + 56, r.y + 41, C_DIM, sub); text(s, f_sans, 12, r.x + r.w - kw - 14, r.y + 31, C_DIM, kd);
+        icon_any(s, r.x + 12, r.y + 10, 32, ic); const char *kd = e->kind == R_FILE && !strcmp(sub, "A: › bin") ? "Command" : kinds[e->kind]; int kw = text_w(f_sans, 12, kd, -1); surf c = surf_clip(*s, (rect){r.x, r.y, r.w - kw - 28, r.h}); text(&c, f_bold, 14, r.x + 56, r.y + 23, C_TEXT, nm); text(&c, f_sans, 12, r.x + 56, r.y + 41, C_DIM, sub); text(s, f_sans, 12, r.x + r.w - kw - 14, r.y + 31, C_DIM, kd);
     }
 }
 static bool skey(int code, int m, int ch) {                          // keyboard while the search panel is open
@@ -135,7 +144,7 @@ covered:
         rect v = langr(); round_rect(&s, v, 7, vi ? C_ACC : 0x20ffffff); text(&s, f_bold, 12, v.x + 9, v.y + 18, 0xffffffff, vi ? "VI" : "EN");
     }
     if (sopen && rect_and(pad(sr()), d).w) draw_search(&s);
-    if (menu) { rect m = menur(); if (rect_and(pad(m), d).w) draw_rows(&s, m, NELEM(apps) + 3, 40, mname, micon); }
+    if (menu) { rect m = menur(); if (rect_and(pad(m), d).w) draw_rows(&s, m, napps + 3, 40, mname, micon); }
     if (ctx) { rect m = ctxr(); if (rect_and(pad(m), d).w) draw_rows(&s, m, 4, 32, cname, 0); }
     if (warn.pid && rect_and(pad(wr()), d).w) draw_warn(&s);
     draw_cursor(&s);
@@ -169,13 +178,13 @@ static void scan_icons(void) {
 static void power(int k) { if (k == 0) { fill(&fb, (rect){0, 0, W, H}, 0xff000000); SC(169, 0xfee1dead, 672274793, 0xd000fce2, 0, 0, 0); struct input e[64]; while (read(inp, e, sizeof e) > 0) {} mods = btn = 0; damage(screen()); return; } SC(162, 0, 0, 0, 0, 0, 0); SC(169, 0xfee1dead, 672274793, k == 0 ? 0xd000fce2 : k == 1 ? 0x1234567 : 0x4321fedc, 0, 0, 0); }
 static void open_icon(int i) { char p[300]; snprintf(p, sizeof p, "/root/Desktop/%s", ic[i].name); open_path(p); }
 static void close_menus(void) { if (menu) { rect m = menur(); damage(pad(m)); } if (ctx) { rect m = ctxr(); damage(pad(m)); } menu = ctx = false; damage(panel()); }
-static void open_menu(void) { bool o = menu; close_menus(); menu = !o; rect m = menur(); damage(pad(m)); }
+static void open_menu(void) { load_apps(); bool o = menu; close_menus(); menu = !o; rect m = menur(); damage(pad(m)); }
 static int edges(cl *c, int x, int y) { if (c->max) return 0; rect f = frame(c), g = {f.x - 5, f.y - 5, f.w + 10, f.h + 10}; if (!rect_has(g, x, y) || (rect_has((rect){f.x + 3, f.y + 3, f.w - 6, f.h - 6}, x, y))) return 0; return (x < f.x + 12 ? 1 : 0) | (x >= f.x + f.w - 12 ? 2 : 0) | (y < f.y + 4 ? 4 : 0) | (y >= f.y + f.h - 12 ? 8 : 0); }
 static cl *at(int x, int y, int *e) { for (cl *c = top; c; c = c->below) { if (!c->mapped || c->min) continue; if ((*e = edges(c, x, y)) || rect_has(frame(c), x, y)) return c; } return 0; }
 static void press(int b) {
     bool dbl = now_ns() - lastclick < 400000000 && lx - mx < 5 && mx - lx < 5 && ly - my < 5 && my - ly < 5; lastclick = dbl ? 0 : now_ns(); lx = mx; ly = my;
     if (warn.pid && rect_has(wr(), mx, my)) { if (warn.closed) warn.pid = 0; else for (int i = 0; i < 2; i++) if (rect_has(wb(i), mx, my)) { kill(warn.pid, i ? SIGCONT : SIGKILL); warn.pid = 0; break; } damage(screen()); return; }
-    if (menu) { rect m = menur(); if (rect_has(m, mx, my)) { int i = (my - m.y - 4) / 40; close_menus(); if (i >= NELEM(apps)) { if (i < NELEM(apps) + 3) power(i - NELEM(apps)); } else if (i >= 0) launch(apps[i].argv); return; } }
+    if (menu) { rect m = menur(); if (rect_has(m, mx, my)) { int i = (my - m.y - 4) / 40; close_menus(); if (i >= napps) { if (i < napps + 3) power(i - napps); } else if (i >= 0) launch(apps[i].argv); return; } }
     if (ctx) { rect m = ctxr(); if (rect_has(m, mx, my)) { int i = (my - m.y - 4) / 32; close_menus(); if (i == 1) launch(apps[1].argv); if (i == 0) { char p[80]; mkdir("/root/Desktop", 0755); int k = 1; do snprintf(p, sizeof p, k > 1 ? "/root/Desktop/New Folder %d" : "/root/Desktop/New Folder", k); while (mkdir(p, 0755) == -EEXIST && k++ < 99); scan_icons(); damage(screen()); } if (i == 2 || i == 3) { char *a[] = {"settings", i == 2 ? "wallpaper" : 0, 0}; launch(a); } return; } }
     if (sopen) { rect m = sr(); if (rect_has(m, mx, my)) { int x = m.x + 14; if (my < m.y + 46) for (int i = 0; i < NELEM(chips); i++) { int w = text_w(f_sans, 13, chips[i], -1) + 26; if (mx >= x && mx < x + w) { chip = i; search_run(); damage(pad(m)); } x += w + 8; } else if (my >= m.y + 50) sgo(stop_ + (my - m.y - 50) / 54, b == 1); return; } if (!rect_has(sbox(), mx, my)) { sopen_set(false); if (!rect_has(panel(), mx, my)) return; } }
     rect p = panel(); bool was = menu;
@@ -223,8 +232,8 @@ static void key(int code, int val) {
     if (vi && letter) {
         if (nraw > 30) nraw = nshown = 0;
         raw[nraw++] = c; u32 o[40]; int n = telex_word(raw, nraw, o), same = 0; while (same < n && same < nshown && o[same] == shown[same]) same++;
-        for (int i = same; i < nshown; i++) deliver(a, (msg){.type = M_KEY, .a = K_BS, .c = '\b', .d = 1});
-        for (int i = same; i < n; i++) deliver(a, (msg){.type = M_KEY, .a = code, .b = mods, .c = o[i], .d = 1});
+        for (int i = same; i < nshown; i++) deliver(a, (msg){.type = M_KEY, .a = K_BS, .c = '\b', .d = 1, .e = 1});
+        for (int i = same; i < n; i++) deliver(a, (msg){.type = M_KEY, .a = code, .b = mods, .c = o[i], .d = 1, .e = 1});
         memcpy(shown, o, n * 4); nshown = n; return;
     }
     if (vi && code == K_BS && nshown) { nshown--; nraw = 0; for (int i = 0; i < nshown; i++) if (shown[i] < 128) raw[nraw++] = shown[i]; else { nraw = nshown = 0; break; } if (nraw != nshown) nraw = nshown = 0; } else nraw = nshown = 0;

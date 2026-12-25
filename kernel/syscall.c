@@ -115,7 +115,8 @@ static s64 sys_fcntl(int fd, int c, u64 a) {
     case 5: case 36: U(a, 32, true); *(u16 *)a = 2; return 0;       // locks always succeed: advisory only
     case 6: case 7: case 37: case 38: return 0;
     case 1031: case 1032: return 65536;
-    case 1033: case 1034: return 0;
+    case 1033: if (!f->node) return -EINVAL; f->node->rdev |= a; return 0;            // seals of a memfd: remembered, not enforced
+    case 1034: return f->node && (f->node->mode & S_MT) == S_REG ? f->node->rdev : -EINVAL;
     }
     return -EINVAL;
 }
@@ -262,6 +263,18 @@ static s64 sys(struct regs *r) {
     case 60: do_exit((a & 0xff) << 8, false);
     case 231: do_exit((a & 0xff) << 8, true);
     case 61: if (d && user_ok((void *)d, 144, true)) memset((void *)d, 0, 144); return do_wait(a, (void *)b, c);
+    case 247: {                                                     // waitid
+        if (c) U(c, 128, true); int who = a == 0 ? -1 : a == 1 ? (int)b : a == 2 ? -(int)b : 0; if (!who) return -EINVAL; bool peek = d & 0x1000000;
+        for (;;) { struct proc *z = 0; bool any = false; for (struct proc *q = procs; q; q = q->next) if (q->parent == p && (who == -1 || q->pid == who || (who < -1 && q->pgid == -who))) { any = true; if (q->zombie) { z = q; break; } } if (!any) return -ECHILD;
+            if (z || d & 1) { if (c) { int *i = (int *)c; memset(i, 0, 128); if (z) { i[0] = SIGCHLD; i[2] = z->exit_code & 127 ? 2 : 1; i[4] = z->pid; i[6] = z->exit_code & 127 ? z->exit_code & 127 : z->exit_code >> 8 & 255; } } if (z && !peek) do_wait(z->pid, 0, 1); return 0; }
+            if (sig_pending()) return -ERESTART; wait_on(&p->childq.w, 0); }
+    }
+    case 125: if (b) { U(b, 24, true); memset((void *)b, 0, 24); } return 0;
+    case 126: return 0;
+    case 252: return 0x4000;                                        // I/O priority: the usual one
+    case 251: return 0;
+    case 317: return -EINVAL;                                       // no seccomp filters
+    case 239: return -EPERM;                                        // no NUMA policies
     case 62: return sys_kill(a, b);
     case 200: c = b; b = a; // fallthrough
     case 234: { struct thread *o = find_thread(b); if (!o) return -ESRCH; if (c) sig_send_thread(o, c); return 0; }
@@ -352,7 +365,8 @@ bool syscall_dispatch(struct regs *r) {
         u64 *t = (void *)r->rsi, *e; if (r->rsi < USER_TOP - 16 && !(r->rsi & 7) && (r->rsi & 0xfff) <= 0xff0 && (e = pte_get(P2V(read_cr3() & PTE_ADDR), r->rsi, false)) && (*e & 7) == 7) { ns_ts(r->rdi == 0 || r->rdi == 5 ? wall_ns() : now_ns(), t); r->rax = 0; return true; }
     }
     kernel_lock(!cur->cls); if (this_cpu()->need_resched && cur->cls) schedule();
-    r->rax = sys(r);
+    cur->call[0] = r->rax; cur->call[1] = r->rdi; cur->call[2] = r->rsi; cur->call[3] = r->rdx; cur->call[4] = r->r10; cur->since = now_ns();
+    r->rax = sys(r); cur->since = 0;
     user_return(r); kernel_unlock();
     return r->rcx == r->rip && r->r11 == r->rflags && r->rip < USER_TOP;
 }

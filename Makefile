@@ -3,12 +3,12 @@ B := build
 KSRC := $(wildcard kernel/*.c)
 KOBJ := $(KSRC:kernel/%.c=$(B)/k/%.o) $(B)/k/entry.o
 KFLAGS := -target x86_64-unknown-none-elf -std=gnu11 -O2 -g -ffreestanding -fno-stack-protector -fno-pic -mcmodel=kernel \
-  -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -MMD
+  -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -MMD
 all: $(B)/congos.efi
 $(B)/k/%.o: kernel/%.c ; @mkdir -p $(@D); clang $(KFLAGS) -c $< -o $@
 $(B)/k/%.o: kernel/%.S ; @mkdir -p $(@D); clang $(KFLAGS) -c $< -o $@
 $(B)/kernel.elf: $(KOBJ) kernel/kernel.ld ; ld.lld -T kernel/kernel.ld -z max-page-size=4096 --no-relax -o $@.dbg $(KOBJ) && llvm-strip -g $@.dbg -o $@
-UFLAGS := -target x86_64-linux-none -std=gnu11 -O2 -ffreestanding -fno-builtin-printf -fno-stack-protector -fno-pic -fomit-frame-pointer -march=x86-64-v3 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -MMD
+UFLAGS := -target x86_64-linux-none -std=gnu11 -O2 -ffreestanding -fno-builtin-printf -fno-stack-protector -fno-pic -fomit-frame-pointer -march=x86-64-v3 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -MMD
 APPLETS = $(shell sed -n 's/.*names\[\] = "\([^"]*\)".*/\1/p' user/bin/box.c)
 UBIN := $(patsubst user/bin/%.c,$(B)/root/bin/%,$(wildcard user/bin/*.c))
 ULIB := $(patsubst user/lib/%.c,$(B)/u/lib/%.o,$(wildcard user/lib/*.c))

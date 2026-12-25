@@ -6,6 +6,7 @@ static volatile int got; static void on_sig(int s) { got = s; }
 static volatile u32 fut, count, stop;
 static int tfn(void *a) { (void)a; for (int i = 0; i < 20000; i++) { u32 z = 0; while (!__atomic_compare_exchange_n(&fut, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { SC(202, &fut, 0x80, 1, 0, 0, 0); z = 0; } count++; __atomic_store_n(&fut, 0, __ATOMIC_RELEASE); SC(202, &fut, 0x81, 1, 0, 0, 0); } return 0; }
 static int spin(void *a) { double x = 1.0 + (u64)a; u64 n = 0; while (!stop) { x = x * 1.0000001 + 0.5; n++; if (x > 1e9) x = 1; } *(u64 *)((u64 *)big + 512 * (u64)a) = n; return x < 0; }
+static volatile u32 gate, woken; static int waiter(void *a) { (void)a; while (!gate) SC(202, &gate, 0x80, 0, 0, 0, 0); __atomic_add_fetch(&woken, 1, __ATOMIC_SEQ_CST); return 0; }
 static u32 ctid[16];
 static void thread(int i, int (*fn)(void *), void *arg) {
     u64 *sp = (u64 *)((char *)mmap(0, 65536, 3, 0x22, -1, 0) + 65536 - 64); sp[0] = (u64)fn; sp[1] = (u64)arg; ctid[i] = 1;
@@ -33,6 +34,8 @@ int main(int argc, char **argv) {
     c = fork(); if (!c) { SC(1, 1, 8, 1, 0, 0, 0); *(volatile int *)8 = 1; exit(0); } waitpid(c, &st, 0); OK((st & 127) == SIGSEGV);
     // threads and futexes
     t = now_ns(); for (int i = 0; i < 4; i++) thread(i, tfn, 0); for (int i = 0; i < 4; i++) join(i); OK(count == 80000); dprintf(1, "test: 80000 contended lock/unlock in %lu us\n", (now_ns() - t) / 1000);
+    // waiters must survive a fork, which moves the page the futex is on
+    for (int i = 0; i < 4; i++) thread(i, waiter, 0); sleep_ms(20); c = fork(); if (!c) { sleep_ms(60); exit(0); } gate = 1; SC(202, &gate, 0x81, 100, 0, 0, 0); for (int i = 0; i < 100 && woken < 4; i++) sleep_ms(1); OK(woken == 4); if (woken == 4) for (int i = 0; i < 4; i++) join(i); waitpid(c, 0, 0);
     // real parallelism with floating point state
     int nc = 0; u8 mask[16] = {0}; SC(204, 0, 16, mask, 0, 0, 0); for (int i = 0; i < 128; i++) nc += mask[i / 8] >> (i & 7) & 1; nc = MIN(nc, 12);
     thread(0, spin, 0); sleep_ms(50); stop = 1; join(0); u64 one = *(u64 *)big; stop = 0; for (int i = 0; i < nc; i++) thread(i, spin, (void *)(u64)i); sleep_ms(50); stop = 1; u64 sum = 0; for (int i = 0; i < nc; i++) { join(i); sum += ((u64 *)big)[512 * i]; }

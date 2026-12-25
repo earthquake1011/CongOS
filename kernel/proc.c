@@ -190,41 +190,42 @@ s64 do_clone(struct regs *r, u64 fl, u64 sp, int *ptid, int *ctid, u64 tls, int 
     return id;
 }
 
-// Futexes: hashed by physical address so shared mappings work.
-static struct waitq fq[256];
-static struct waitq *fbucket(u32 *a, u64 *key) {
-    if ((u64)a & 3 || !user_ok(a, 4, false)) return 0;
-    u32 v = *(volatile u32 *)a; (void)v; u64 *p = pte_get(P2V(PROC->mm->cr3), (u64)a, false);
-    // A read fault maps the zero page; a futex word needs its real page before its address is used as a key.
-    if (p && !(*p & PTE_W)) { vm_fault(PROC->mm, (u64)a, true, false); p = pte_get(P2V(PROC->mm->cr3), (u64)a, false); }
-    *key = (*p & PTE_ADDR) | ((u64)a & 0xfff); return &fq[(*key >> 2 ^ *key >> 12) & 255];
+// Futexes. A word in private memory is identified by address space and address, one in shared memory by the object behind it.
+// Physical addresses would not do: after fork() the first write moves a private page while threads are waiting on it.
+static struct waitq fq[256]; struct fkey { u64 obj, off; };
+static struct waitq *fbucket(u32 *a, struct fkey *k, bool private) {
+    if ((u64)a & 3 || (u64)a >= USER_TOP) return 0; k->obj = (u64)PROC->mm; k->off = (u64)a;
+    if (!private && !vm_shared(PROC->mm, (u64)a, &k->obj, &k->off)) return 0;
+    return &fq[(k->off >> 2 ^ k->off >> 12 ^ k->obj >> 5) & 255];
 }
-static int futex_wake(u32 *a, u32 n) {
-    u64 k; struct waitq *q = fbucket(a, &k); if (!q) return -EFAULT; u32 c = 0;
-    for (struct thread *t = q->head, *x; t && c < n; t = x) { x = t->next; if (t->futex_key == k) { t->futex_key = 0; thread_wake(t); c++; } }
+static int futex_wake(u32 *a, u32 n, bool private) {
+    struct fkey k; struct waitq *q = fbucket(a, &k, private); if (!q) return -EFAULT; u32 c = 0;
+    for (struct thread *t = q->head, *x; t && c < n; t = x) { x = t->next; if (t->futex_key == k.off && t->futex_obj == k.obj) { t->futex_key = 0; thread_wake(t); c++; } }
     return c;
 }
 s64 do_futex(u32 *a, int op, u32 val, u64 to, u32 *b, u32 v3) {
-    bool real = op & 256; op &= 127; u64 k, k2; struct waitq *q, *q2;
+    bool real = op & 256, pv = op & 128; op &= 127; struct fkey k, k2; struct waitq *q, *q2;
     switch (op) {
     case 0: case 9: {
-        if (!(q = fbucket(a, &k))) return -EFAULT;
+        if (!(q = fbucket(a, &k, pv))) return -EFAULT;
+        if (!user_ok(a, 4, false)) return -EFAULT;
         if (*(volatile u32 *)a != val) return -EAGAIN;
         u64 dl = 0;
         if (to) { if (!user_ok((void *)to, 16, false)) return -EFAULT; dl = ts_ns((u64 *)to); if (op == 0) dl += now_ns(); else if (real) { u64 off = wall_ns() - now_ns(); dl = dl > off ? dl - off : 1; } dl = MAX(dl, 1); }
         if (sig_pending()) return -ERESTART;
-        cur->futex_key = k; bool ok = wait_on(q, dl); bool woken = !cur->futex_key; cur->futex_key = 0;
+        cur->futex_key = k.off; cur->futex_obj = k.obj; bool ok = wait_on(q, dl); bool woken = !cur->futex_key; cur->futex_key = 0;
         return woken ? 0 : !ok ? -ETIMEDOUT : sig_pending() ? (to ? -EINTR : -ERESTART) : 0;
     }
-    case 1: case 10: return futex_wake(a, val);
+    case 1: case 10: return futex_wake(a, val, pv);
     case 3: case 4: {
-        if (!(q = fbucket(a, &k)) || !(q2 = fbucket(b, &k2))) return -EFAULT;
+        if (!(q = fbucket(a, &k, pv)) || !(q2 = fbucket(b, &k2, pv))) return -EFAULT;
+        if (op == 4 && !user_ok(a, 4, false)) return -EFAULT;
         if (op == 4 && *(volatile u32 *)a != v3) return -EAGAIN;
-        int n = futex_wake(a, val); u32 moved = 0;
+        int n = futex_wake(a, val, pv); u32 moved = 0;
         for (struct thread *t = q->head, *x; t && moved < (u32)to; t = x) {
-            x = t->next; if (t->futex_key != k) continue;
+            x = t->next; if (t->futex_key != k.off || t->futex_obj != k.obj) continue;
             for (struct thread **p = &q->head; *p; p = &(*p)->next) if (*p == t) { *p = t->next; break; }
-            t->next = 0; t->futex_key = k2; t->wq = q2; struct thread **p = &q2->head; while (*p) p = &(*p)->next; *p = t; moved++;
+            t->next = 0; t->futex_key = k2.off; t->futex_obj = k2.obj; t->wq = q2; struct thread **p = &q2->head; while (*p) p = &(*p)->next; *p = t; moved++;
         }
         return n + moved;
     }
@@ -233,7 +234,7 @@ s64 do_futex(u32 *a, int op, u32 val, u64 to, u32 *b, u32 v3) {
         u32 o = v3 >> 28 & 7, c = v3 >> 24 & 15, arg = v3 >> 12 & 0xfff, cmp = v3 & 0xfff, old = *(volatile u32 *)b; if (v3 >> 31) arg = 1u << arg;
         *(volatile u32 *)b = o == 0 ? arg : o == 1 ? old + arg : o == 2 ? old | arg : o == 3 ? old & ~arg : old ^ arg;
         bool y = c == 0 ? old == cmp : c == 1 ? old != cmp : c == 2 ? (s32)old < (s32)cmp : c == 3 ? (s32)old <= (s32)cmp : c == 4 ? (s32)old > (s32)cmp : (s32)old >= (s32)cmp;
-        int n = futex_wake(a, val); return y ? n + futex_wake(b, (u32)to) : n;
+        int n = futex_wake(a, val, pv); return y ? n + futex_wake(b, (u32)to, pv) : n;
     }
     }
     return -ENOSYS;
@@ -243,7 +244,7 @@ s64 do_futex(u32 *a, int op, u32 val, u64 to, u32 *b, u32 v3) {
 void do_exit(int code, bool group) {
     struct proc *p = PROC; struct thread *t = cur;
     if (group && !p->exiting) { p->exiting = true; p->exit_code = code; for (struct thread *o = p->threads; o; o = o->sibling) if (o != t) { o->sigpend |= 1ull << (SIGKILL - 1); thread_wake(o); if (o->last_cpu != (int)this_cpu()->id && o->state == T_RUN) lapic_ipi(cpus[o->last_cpu].lapic, 33); } }
-    if (t->clear_tid && user_ok((void *)t->clear_tid, 4, true)) { *(int *)t->clear_tid = 0; futex_wake((u32 *)t->clear_tid, 1); }
+    if (t->clear_tid && user_ok((void *)t->clear_tid, 4, true)) { *(int *)t->clear_tid = 0; futex_wake((u32 *)t->clear_tid, 1, true); futex_wake((u32 *)t->clear_tid, 1, false); }
     for (struct thread **l = &p->threads; *l; l = &(*l)->sibling) if (*l == t) { *l = t->sibling; break; }
     p->mm->users--; p->utime += t->utime;
     if (--p->nthreads) thread_exit();

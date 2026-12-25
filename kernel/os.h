@@ -45,6 +45,7 @@ struct node *node_new(struct node *dir, const char *name, u32 mode);
 struct node *node_find(struct node *dir, const char *name);
 void node_get(struct node *); void node_put(struct node *);
 struct node *path_lookup(struct node *base, const char *path, bool follow);   // returns a reference or ERR
+struct node *link_target(struct node *);
 struct node *path_parent(struct node *base, const char *path, char *last);
 int node_path(struct node *, char *buf, int cap);
 void *node_page(struct node *, u64 idx, bool create);
@@ -70,7 +71,7 @@ struct mm *mm_new(void); struct mm *mm_fork(struct mm *); void mm_put(struct mm 
 s64 vm_map(struct mm *, u64 addr, u64 len, u32 prot, u32 flags, struct file *, struct node *, u64 off);
 int vm_unmap(struct mm *, u64 addr, u64 len); int vm_protect(struct mm *, u64, u64, u32 prot);
 s64 vm_remap(struct mm *, u64 old, u64 osz, u64 nsz, u32 flags, u64 naddr); int vm_advise(struct mm *, u64, u64, int);
-bool vm_mapped(struct mm *, u64 addr); bool vm_fault(struct mm *, u64 addr, bool write, bool exec);
+bool vm_mapped(struct mm *, u64 addr); bool vm_shared(struct mm *, u64 addr, u64 *obj, u64 *off); bool vm_fault(struct mm *, u64 addr, bool write, bool exec);
 bool user_ok(const void *p, u64 len, bool write);
 s64 user_str(const char *p, char *buf, u64 cap);                    // copy a path in; length or -errno
 
