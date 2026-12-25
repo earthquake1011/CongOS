@@ -8,7 +8,7 @@ static bool buffer(int w, int h) {
     int f = memfd("win"); u64 n = ((u64)w * h * 4 + 4095) & ~4095ull; if (f < 0 || ftruncate(f, n) < 0) return false;
     u32 *p = mmap(0, n, 3, 1, f, 0); if ((s64)p < 0 && (s64)p > -4096) { close(f); return false; }
     if (win.map) munmap(win.map, win.maplen);
-    win.map = p; win.maplen = n; win.s = surf_wrap(p, w, h, w); msg m = {.type = M_WIN, .a = w, .b = h}; strlcpy(m.s, win.title, 64); strlcpy(m.s + 64, win.icon ? win.icon : "file", 32); desk_send(win.fd, &m, f); close(f); return true;
+    win.map = p; win.maplen = n; win.s = surf_wrap(p, w, h, w); msg m = {.type = M_WIN, .a = w, .b = h, .c = win.desk}; strlcpy(m.s, win.title, 64); strlcpy(m.s + 64, win.icon ? win.icon : "file", 32); desk_send(win.fd, &m, f); close(f); return true;
 }
 bool win_open(const char *t, int w, int h) { fonts_init(); win.fd = desk_connect(); if (win.fd < 0) { dprintf(2, "no desktop: %s\n", strerr(win.fd)); return false; } strlcpy(win.title, t, 64); redraw = true; return buffer(w, h); }
 void win_plain(bool on) { static bool was; if (on == was) return; was = on; msg m = {.type = M_PLAIN, .a = on}; desk_send(win.fd, &m, -1); }      // for passwords: no Telex
@@ -27,6 +27,7 @@ bool win_dispatch(void) {
         for (int i = 0; i < k; i++) switch (q[i].type) {
             case M_KEY: if (win.key && q[i].d) win.key(q[i].a, q[i].b, q[i].c); break;
             case M_MOUSE: win.mods = q[i].s[0]; if (win.mouse) win.mouse(q[i].a, q[i].b, q[i].c, q[i].e, q[i].d); break;
+            case M_DROP: if (win.drop) win.drop(q[i].a, q[i].b, q[i].c); break;
             case M_RESIZE: rw = q[i].a; rh = q[i].b; break;
             case M_FOCUS: win.focused = q[i].a; if (win.focus) win.focus(q[i].a); redraw = true; break;
             case M_CLOSE: if (win.closed) win.closed(); else exit(0); break;
@@ -49,16 +50,48 @@ void conf_set(const char *k, const char *v) {
 }
 static bool ext(const char *n, const char *list) { const char *d = strrchr(n, '.'); if (!d) return false; char b[16]; int i = 0; for (d++; *d && i < 14; d++) b[i++] = *d >= 'A' && *d <= 'Z' ? *d + 32 : *d; b[i++] = ' '; b[i] = 0; return strstr(list, b) != 0; }
 const char *file_icon(const char *n, u32 mode) { if ((mode & S_MT) == S_DIR) return "folder"; if (ext(n, "png jpg jpeg bmp ")) return "image"; if (ext(n, "txt md c h sh py js ts json html css conf log ")) return "text"; return mode & 0111 ? "term" : "file"; }
-bool open_path(const char *p) {
-    struct stat s; if (stat(p, &s) < 0) return false;
-    const char *i = file_icon(p, s.mode); char *app = !strcmp(i, "folder") ? "files" : !strcmp(i, "image") ? "view" : (s.mode & 0111) && !strcmp(i, "term") ? (char *)p : "edit";
-    char *a[] = {app, app == p ? 0 : (char *)p, 0}; launch(a); return true;
+static bool contains(const char *p, const char *what) { int f = open(p, O_RDONLY, 0), k = strlen(what); if (f < 0) return false; static char b[65536 + 64]; s64 n; int keep = 0; bool y = false; while (!y && (n = read(f, b + keep, 65536)) > 0) { n += keep; for (s64 i = 0; i + k <= n && !y; i++) y = b[i] == *what && !memcmp(b + i, what, k); keep = MIN(n, k); memmove(b, b + n - keep, keep); } close(f); return y; }
+bool open_path(const char *p) {                                      // folders, pictures, text and web pages in their application; programs run, those without a window of their own in a terminal
+    struct stat s; if (stat(p, &s) < 0) return false; const char *i = file_icon(p, s.mode); char *a[6] = {"edit", (char *)p, 0};
+    if (!strcmp(i, "folder")) a[0] = "files"; else if (!strcmp(i, "image")) a[0] = "view"; else if (ext(p, "html htm pdf mp4 webm mkv mp3 ogg flac svg ")) { a[0] = "open"; a[1] = "-b"; a[2] = (char *)p; a[3] = 0; } else if (ext(p, "wav ")) a[0] = "play";
+    else if (s.mode & 0111 && !strcmp(i, "term")) { char h[4] = {0}; int f = open(p, O_RDONLY, 0); if (f >= 0) { read(f, h, 4); close(f); } bool elf = !memcmp(h, "\177ELF", 4); if (elf && contains(p, "/run/desk")) { a[0] = (char *)p; a[1] = 0; } else if (elf || (h[0] == '#' && h[1] == '!')) { setenv("CONGOS_RUN", p); a[0] = "term"; a[1] = "sh"; a[2] = "-c"; a[3] = "\"$CONGOS_RUN\"; echo; exec sh"; a[4] = 0; } }
+    launch(a); return true;
 }
+// --- menu
+static item mi[24]; static int mn, mh; static rect mr; static int ih(const item *t) { return t->label ? 28 : 9; }
+bool menu_open(void) { return mn; }
+void menu_show(int x, int y, const item *it, int n) {
+    mn = MIN(n, NELEM(mi)); mh = -1; int w = 0, h = 10; for (int i = 0; i < mn; i++) { mi[i] = it[i]; h += ih(&mi[i]); if (mi[i].label) w = MAX(w, text_w(f_sans, 14, mi[i].label, -1) + (mi[i].key ? text_w(f_sans, 12, mi[i].key, -1) + 30 : 0)); }
+    mr = (rect){0, 0, w + 56, h}; mr.x = x + mr.w > win.s.w ? MAX(x - mr.w, 0) : x; mr.y = y + h > win.s.h ? MAX(win.s.h - h - 2, 0) : y;
+}
+static int mat(int x, int y) { int t = mr.y + 5; if (!rect_has(mr, x, y)) return -1; for (int i = 0; i < mn; i++) { int h = ih(&mi[i]); if (y >= t && y < t + h) return mi[i].label && !mi[i].off ? i : -1; t += h; } return -1; }
+void menu_paint(void) {
+    if (!mn) return; surf *s = &win.s; round_rect(s, mr, 8, 0xff2b303a); round_frame(s, mr, 8, 0xff4a5366); int t = mr.y + 5;
+    for (int i = 0; i < mn; i++) { item *k = &mi[i]; if (!k->label) { fill(s, (rect){mr.x + 10, t + 4, mr.w - 20, 1}, 0xff434b5a); t += 9; continue; } bool h = i == mh; if (h) round_rect(s, (rect){mr.x + 4, t, mr.w - 8, 28}, 5, C_ACC); if (k->mark) round_rect(s, (rect){mr.x + 13, t + 11, 6, 6}, 3, h ? 0xffffffff : C_ACC);
+        text(s, f_sans, 14, mr.x + 28, t + 19, k->off ? 0xff6b7382 : C_TEXT, k->label); if (k->key) text(s, f_sans, 12, mr.x + mr.w - 14 - text_w(f_sans, 12, k->key, -1), t + 19, h ? 0xffe6e9ef : 0xff8b95a7, k->key); t += 28; }
+    win_damage(mr);
+}
+int menu_mouse(int x, int y, int btn, int chg) { if (!mn) return -1; int h = mat(x, y); if (h != mh) { mh = h; menu_paint(); } if (!(chg && btn & chg)) return 0; if (h < 0 && rect_has(mr, x, y)) return 0; mn = 0; win_redraw(); return h >= 0 ? mi[h].id : 0; }
+int menu_key(int c, int ch) { if (!mn) return -1; if (c == K_ESC) { mn = 0; win_redraw(); return 0; } if (c == K_DOWN || c == K_UP) { for (int k = 0; k < mn; k++) { mh = (mh + (c == K_DOWN ? 1 : mh < 0 ? mn : mn - 1) + (mh < 0 && c == K_DOWN ? 0 : 0) + mn) % mn; if (mi[mh].label && !mi[mh].off) break; } menu_paint(); return 0; } if (ch == '\n' && mh >= 0) { int id = mi[mh].id; mn = 0; win_redraw(); return id; } return 0; }
+// --- question
+static char qt[200], qx[1200]; static const char *qy; static bool qd, qon; static int qh = 1;                                             // qh: the button Enter presses, 0 = yes
+void ask_show(const char *title, const char *txt, const char *yes, bool danger) { strlcpy(qt, title, sizeof qt); strlcpy(qx, txt, sizeof qx); qy = yes; qd = danger; qon = true; qh = yes ? 0 : 1; win_redraw(); }
+static int qlines(void) { int n = 1; for (char *p = qx; *p; p++) n += *p == '\n'; return n; }
+static rect qr(void) { int w = MAX(text_w(f_bold, 16, qt, -1), 300); char b[1200]; strlcpy(b, qx, sizeof b); for (char *l = b; l;) { char *e = strchr(l, '\n'); if (e) *e++ = 0; w = MAX(w, text_w(f_sans, 14, l, -1)); l = e; } w = MIN(w + 48, win.s.w - 20); int h = 104 + qlines() * 20; return (rect){(win.s.w - w) / 2, MAX((win.s.h - h) / 2 - 20, 4), w, h}; }
+static rect qb(int i) { rect r = qr(); return (rect){r.x + r.w - 20 - 104 * (2 - i) + 8, r.y + r.h - 48, 96, 32}; }
+void ask_paint(void) {
+    if (!qon) return; surf *s = &win.s; rect r = qr(); round_rect(s, (rect){r.x - 1, r.y - 1, r.w + 2, r.h + 2}, 11, 0xff000000); round_rect(s, r, 10, 0xff262b35); round_frame(s, r, 10, 0xff4a5366); surf c = surf_clip(*s, (rect){r.x + 16, r.y, r.w - 32, r.h}); text(&c, f_bold, 16, r.x + 24, r.y + 34, C_TEXT, qt);
+    char b[1200]; strlcpy(b, qx, sizeof b); int y = r.y + 60; for (char *l = b; l; y += 20) { char *e = strchr(l, '\n'); if (e) *e++ = 0; text(&c, f_sans, 14, r.x + 24, y, C_DIM, l); l = e; }
+    for (int i = qy ? 0 : 1; i < 2; i++) { rect k = qb(i); u32 col = i ? C_CARD : qd ? C_RED : C_ACC; round_rect(s, k, 6, col); round_frame(s, k, 6, qh == i ? 0xffffffff : C_LINE); const char *t = i ? qy ? "Cancel" : "OK" : qy; text(s, f_sans, 14, k.x + (k.w - text_w(f_sans, 14, t, -1)) / 2, k.y + 21, 0xffffffff, t); }
+}
+int ask_mouse(int x, int y, int btn, int chg) { if (!qon) return -1; int h = qy && rect_has(qb(0), x, y) ? 0 : rect_has(qb(1), x, y) ? 1 : -1; if (h >= 0 && h != qh) { qh = h; win_redraw(); } if (chg == 1 && btn & 1 && h >= 0) { qon = false; win_redraw(); return h + 1; } return 0; }
+int ask_key(int c, int ch) { if (!qon) return -1; if (c == K_ESC) { qon = false; win_redraw(); return 2; } if (c == K_LEFT || c == K_RIGHT || c == K_TAB) { if (qy) qh = !qh; win_redraw(); return 0; } if (ch == '\n') { qon = false; win_redraw(); return qh + 1; } return 0; }
 void fmt_size(char *b, int n, u64 v) { if (v < 1024) { snprintf(b, n, "%lu B", v); return; } int u = 0; u64 r = v; while (r >= 1024 * 1024 && u < 3) r >>= 10, u++; snprintf(b, n, "%lu.%lu %cB", r >> 10, (r & 1023) * 10 >> 10, "KMGT"[u]); }
 bool button(rect r, const char *l, bool pri, bool hov) { surf *s = &win.s; round_rect(s, r, 6, pri ? hov ? 0xff6aa1ff : C_ACC : hov ? C_HOVER : C_CARD); if (!pri) round_frame(s, r, 6, C_LINE); int w = text_w(f_sans, 14, l, -1); text(s, f_sans, 14, r.x + (r.w - w) / 2, r.y + r.h / 2 + 5, pri ? 0xffffffff : C_TEXT, l); return hov; }
 void icon_draw(surf *s, int x, int y, int z, const char *n) {
 #define P(v) ((v) * z / 48)
     if (!strcmp(n, "drive") || !strcmp(n, "sysdrive")) { round_rect(s, (rect){x + P(4), y + P(14), P(40), P(20)}, P(5), 0xffc3cad6); round_rect(s, (rect){x + P(4), y + P(25), P(40), P(9)}, P(4), 0xff8b95a7); fill(s, (rect){x + P(4), y + P(24), P(40), P(4)}, 0xffa7b0c0); round_rect(s, (rect){x + P(34), y + P(28), P(5), MAX(P(3), 2)}, 1, 0xff5fe08a); if (*n == 's') { round_rect(s, (rect){x + P(8), y + P(8), P(14), P(14)}, P(4), 0xff4c8dff); text(s, f_bold, MAX(P(11), 6), x + P(11), y + P(19), 0xffffffff, "C"); } return; }
+    if (!strncmp(n, "trash", 5)) { u32 c = 0xffb9c2d0; round_rect(s, (rect){x + P(19), y + P(4), P(10), P(6)}, P(2), c); round_rect(s, (rect){x + P(7), y + P(8), P(34), P(5)}, P(2), c); round_rect(s, (rect){x + P(10), y + P(15), P(28), P(29)}, P(4), 0xff5b87c7); if (n[5]) { round_rect(s, (rect){x + P(13), y + P(12), P(12), P(10)}, P(2), 0xffeef1f6); round_rect(s, (rect){x + P(23), y + P(13), P(12), P(9)}, P(2), 0xffd6dce6); round_rect(s, (rect){x + P(10), y + P(18), P(28), P(26)}, P(4), 0xff5b87c7); } for (int i = 0; i < 3; i++) round_rect(s, (rect){x + P(16 + i * 7), y + P(22), MAX(P(2), 1), P(16)}, 1, 0xffcfe0ff); return; }
     if (!strcmp(n, "wifi")) { for (int i = 0; i < 4; i++) round_rect(s, (rect){x + P(6 + i * 10), y + P(32 - i * 8), P(7), P(9 + i * 8)}, 1, 0xff4c8dff); return; }
     if (!strcmp(n, "desktop")) { round_rect(s, (rect){x + P(4), y + P(8), P(40), P(27)}, P(4), 0xff39414f); round_rect(s, (rect){x + P(7), y + P(11), P(34), P(21)}, P(2), 0xff4c8dff); fill(s, (rect){x + P(7), y + P(28), P(34), P(4)}, 0xff2f6fd6); fill(s, (rect){x + P(21), y + P(35), P(6), P(5)}, 0xff8b95a7); round_rect(s, (rect){x + P(14), y + P(39), P(20), P(3)}, 1, 0xff8b95a7); return; }
     if (!strcmp(n, "tasks")) { round_rect(s, (rect){x + P(4), y + P(6), P(40), P(36)}, P(7), 0xff1f3a34); round_frame(s, (rect){x + P(4), y + P(6), P(40), P(36)}, P(7), 0xff3f8f74); static const s8 q[7][2] = {{9, 27}, {15, 27}, {19, 15}, {25, 35}, {29, 21}, {32, 27}, {39, 27}}; for (int i = 0; i < 6; i++) line(s, x + P(q[i][0]), y + P(q[i][1]), x + P(q[i + 1][0]), y + P(q[i + 1][1]), z / 18.f, 0xff5fe0a8); return; }

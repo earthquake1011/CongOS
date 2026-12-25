@@ -357,10 +357,10 @@ static bool wake(void) {                                             // starts t
     u64 t = now_ns(); static bool told; if (start()) { step = "address"; if (!told) kprintf("wifi: firmware %s runs after %lu ms\n", version, (now_ns() - t) / MS); caps(!told); static const u8 none[6]; if (memcmp(mac, none, 6) && radio()) { u8 q[8] = { 0 }; u32 l = mcu(C_EXT, X_TEMP, 1, q, 8, true); if (!told && l >= HDR + 8) kprintf("wifi: chip temperature %u C\n", *(u32 *)(reply + HDR + 4)); told = true; return true; } }
     kprintf("wifi: stopped at: %s (status %x, dma %x, sent %u/%u, taken %u/%u)\n", step, rr(MISC), rr(GLO), cmd.at, cmd.n ? rr(cmd.reg + 12) : 0, load.at, load.n ? rr(load.reg + 12) : 0); return false;
 }
-static void sleep_chip(void) { clr(GLO, 5); own(false); }
+static volatile bool resting = true; static void sleep_chip(void) { clr(GLO, 5); own(false); resting = true; }
 static void run(void) {                                              // the chip rests unless a program wants something from it. A chip that fails three times in a row is left alone
     ask_.scan = true; for (int bad = 0; bad < 3;) {
-        bool ok = wake(); if (ok) { while (ok && (ask_.scan || ask_.want)) { ask_.change = false; if (ask_.scan) { ask_.scan = false; int was = state; state = SCANNING; ok = look(); state = was == FAILED ? FAILED : IDLE; } if (ok && ask_.want) ok = use(); if (ask_.change && !ask_.want) state = IDLE; } }
+        resting = false; bool ok = wake(); if (ok) { while (ok && (ask_.scan || ask_.want)) { ask_.change = false; if (ask_.scan) { ask_.scan = false; int was = state; state = SCANNING; ok = look(); state = was == FAILED ? FAILED : IDLE; } if (ok && ask_.want) ok = use(); if (ask_.change && !ask_.want) state = IDLE; } }
         sleep_chip(); if (ok) { bad = 0; ask_.change = false; while (!ask_.scan && !ask_.want) nap(0); } else { bad++; state = FAILED; problem = "the Wi-Fi chip stopped answering"; sleep_ns(1000 * MS); }
     }
 }
@@ -374,6 +374,7 @@ static bool order_(char *b) {                                        // "scan", 
     rang = true; wake_all(&idle); wake_all(&bell); return true;
 }
 #ifndef WIFI_TEST
+void wifi_stop(void) { ask_.want = ask_.scan = false; ask_.change = rang = true; wake_all(&idle); wake_all(&bell); for (int i = 0; i < 800 && !resting; i++) sleep_ns(MS); }      // says goodbye to the network and lets the chip rest
 static bool config(char *ssid, char *pass) {                         // for tests: network name and password on two lines, from the program that runs the virtual machine
     if (!in_vm) return false; u8 b[64]; outw(0x510, 0); for (int i = 0; i < 4; i++) b[i] = inb(0x511); if (memcmp(b, "QEMU", 4)) return false; outw(0x510, 0x19); for (int i = 0; i < 4; i++) b[i] = inb(0x511);
     for (u32 n = be(b); n; n--) { for (int i = 0; i < 64; i++) b[i] = inb(0x511); if (memcmp(b + 8, "opt/congos/wifi", 16)) continue; u32 len = be(b); outw(0x510, b[4] << 8 | b[5]); char *o = ssid; u32 k = 0, max = 32; for (; len; len--) { char c = inb(0x511); if (c == '\n') { o[k] = 0; if (o == pass) return true; o = pass; k = 0; max = 63; } else if (k < max) o[k++] = c; } return false; }

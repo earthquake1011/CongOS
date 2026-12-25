@@ -165,7 +165,8 @@ int main(int argc, char **argv) {
     thread(0, spin, 0); sleep_ms(50); stop = 1; join(0); u64 one = *(u64 *)big; stop = 0; for (int i = 0; i < nc; i++) thread(i, spin, (void *)(u64)i); sleep_ms(50); stop = 1; u64 sum = 0; for (int i = 0; i < nc; i++) { join(i); sum += ((u64 *)big)[512 * i]; }
     dprintf(1, "test: %d threads run %lu.%lux as fast as one\n", nc, sum / one, sum * 10 / one % 10);
     // poll, epoll, unix sockets with descriptor passing
-    int sv[2]; OK(!SC(53, 1, 1, 0, sv, 0, 0)); struct pollfd pf = {sv[0], POLLIN, 0}; t = now_ns(); OK(poll(&pf, 1, 20) == 0 && now_ns() - t >= 20000000); write(sv[1], "q", 1); OK(poll(&pf, 1, -1) == 1 && pf.revents == POLLIN && read(sv[0], b, 9) == 1);
+    int sv[2]; OK(!SC(53, 1, 1, 0, sv, 0, 0)); struct pollfd pf = {sv[0], POLLIN, 0}; t = now_ns(); OK(poll(&pf, 1, 20) == 0 && now_ns() - t >= 20000000); write(sv[1], "q", 1); OK(poll(&pf, 1, -1) == 1 && pf.revents == POLLIN && read(sv[0], b, 9) == 1); int gone[2]; OK(!SC(53, 1, 1, 0, gone, 0, 0)); close(gone[1]); OK(SC(44, gone[0], "x", 1, 0x4000, 0, 0) == -EPIPE); close(gone[0]);      // a dead program without a mask for SIGPIPE would end the test here
+   
     int ep = SC(291, 0, 0, 0, 0, 0, 0); struct __attribute__((packed)) { u32 e; u64 d; } ev = {1, 77}, out[4]; OK(!SC(233, ep, 1, sv[0], &ev, 0, 0)); OK(SC(232, ep, out, 4, 0, 0, 0) == 0); write(sv[1], "z", 1); OK(SC(232, ep, out, 4, 100, 0, 0) == 1 && out[0].d == 77 && SC(232, ep, out, 4, 0, 0, 0) == 1); read(sv[0], b, 1); OK(SC(232, ep, out, 4, 0, 0, 0) == 0);
     pipe2(p, 0); struct { u64 l; int lv, ty, fd, pad; } cm = {20, 1, 1, p[0], 0}; struct iovec iv = {"f", 1}; struct { void *n; u64 nl; void *i; u64 il; void *c; u64 cl; u64 fl; } mh = {0, 0, &iv, 1, &cm, 24, 0}; OK(SC(46, sv[1], &mh, 0, 0, 0, 0) == 1); iv.base = b; cm.fd = -1; OK(SC(47, sv[0], &mh, 0, 0, 0, 0) == 1 && cm.fd > 2); write(p[1], "via", 3); OK(read(cm.fd, b, 9) == 3 && !memcmp(b, "via", 3));
     // terminal

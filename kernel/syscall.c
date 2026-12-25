@@ -7,7 +7,7 @@ s64 ep_create(u32); s64 ep_ctl(int, int, int, struct epev *); s64 ep_wait(int, s
 s64 evfd_create(u32, u32); s64 tfd_create(int, u32); s64 tfd_time(int, bool, int, u64 *, u64 *); void timers_kick(void);
 extern const struct fops us_ops;
 s64 us_create(int); s64 us_pair(int, int *); s64 us_bind(struct file *, const char *); s64 us_listen(struct file *); s64 us_connect(struct file *, const char *); s64 us_accept(struct file *, u32); s64 us_shutdown(struct file *, int); int us_peerpid(struct file *);
-s64 us_send(struct file *, const struct iov *, int, struct file **, int, bool); s64 us_recv(struct file *, const struct iov *, int, struct file **, int *, bool, bool);
+s64 us_send(struct file *, const struct iov *, int, struct file **, int, int); s64 us_recv(struct file *, const struct iov *, int, struct file **, int *, bool, bool);
 void vfs_unlink(struct node *); void vfs_attach(struct node *, struct node *, const char *); void vfs_detach(struct node *);
 s64 inet_syscall(int nr, struct regs *r, struct file *f);
 s64 inotify_create(u32); s64 inotify_add(int, const char *, u32); s64 inotify_rm(int, int);
@@ -171,7 +171,7 @@ static s64 sys_sendmsg(struct file *f, u64 um, int fl) {
     if (m->ctl && m->ctllen) { U(m->ctl, m->ctllen, false); for (u64 o = 0; o + 16 <= m->ctllen;) { u64 l = *(u64 *)(m->ctl + o); int *h = (int *)(m->ctl + o + 8); if (l < 16 || l > m->ctllen - o) break; if (h[0] == 1 && h[1] == 1) for (u64 k = 0; k < (l - 16) / 4 && nf < 16; k++) { if (!(fds[nf] = fd_get(h[2 + k]))) return -EBADF; nf++; } o += ALIGN_UP(l, 8); } }
     struct iov few[8], *v = iov_copy((u64)m->iov, m->iovlen, few); if (IS_ERR(v)) return (s64)v;
     s64 r = 0; for (u64 i = 0; i < m->iovlen; i++) if (!user_ok(v[i].base, v[i].len, false)) r = -EFAULT;
-    if (!r) r = us_send(f, v, m->iovlen, fds, nf, fl & 0x40);
+    if (!r) r = us_send(f, v, m->iovlen, fds, nf, fl);
     iov_free(v, few); return r;
 }
 static s64 sys_recvmsg(struct file *f, struct msghdr *um, int fl) {
@@ -198,7 +198,7 @@ static s64 sys_socket(int nr, struct regs *r) {
     case 49: return (e = unix_path((void *)b, c, p)) ? e : us_bind(f, p);
     case 50: return us_listen(f);
     case 43: case 288: if (b) { U(b, 2, true); U(c, 4, true); *(u16 *)b = 1; *(u32 *)c = 2; } return us_accept(f, nr == 288 ? d : 0);
-    case 44: { U(b, c, false); struct iov v = {(u8 *)b, c}; return us_send(f, &v, 1, 0, 0, d & 0x40); }
+    case 44: { U(b, c, false); struct iov v = {(u8 *)b, c}; return us_send(f, &v, 1, 0, 0, d); }
     case 45: { U(b, c, true); struct iov v = {(u8 *)b, c}; return us_recv(f, &v, 1, 0, 0, d & 0x40, d & 2); }
     case 46: return sys_sendmsg(f, b, c);
     case 47: return sys_recvmsg(f, (void *)b, c);
@@ -373,7 +373,7 @@ static s64 sys(struct regs *r) {
     case 204: { u64 n = MIN(b, 128); U(c, n, true); memset((void *)c, 0, n); for (u32 i = 0; i < ncpu && i < n * 8; i++) ((u8 *)c)[i / 8] |= 1 << (i & 7); return MIN(n, 8); }
     case 157: return sys_prctl(a, b, c, d, e);
     case 158: if (a == 0x1002) { if (b >= USER_TOP) return -EPERM; wrmsr(0xc0000100, b); return 0; } if (a == 0x1001) { if (b >= USER_TOP) return -EPERM; wrmsr(0xc0000102, b); return 0; } if (a == 0x1003) { U(b, 8, true); *(u64 *)b = rdmsr(0xc0000100); return 0; } return -EINVAL;
-    case 169: if (!has_cap(ns0.user, CAP_SYS_BOOT)) return -EPERM; if (c == 0x4321fedc || c == 0x1234567) fs_sync(); if (c == 0x4321fedc) power_off(); if (c == 0x1234567) power_reset(); if (c == 0xd000fce2) return power_sleep(); return 0;
+    case 169: if (!has_cap(ns0.user, CAP_SYS_BOOT)) return -EPERM; if (c == 0x4321fedc || c == 0x1234567) { void devices_stop(void); devices_stop(); } if (c == 0x4321fedc) power_off(); if (c == 0x1234567) power_reset(); if (c == 0xd000fce2) return power_sleep(); return 0;
     case 320: return has_cap(ns0.user, CAP_SYS_BOOT) ? sys_handover(a, b) : -EPERM;      // like kexec_file_load, but it starts at once
     case 202: return do_futex((void *)a, b, c, d, (void *)e, f);
     case 218: t->clear_tid = a; return pid_num(t->tid);

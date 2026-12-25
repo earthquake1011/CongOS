@@ -97,3 +97,4 @@ void hda_init(void) {                                                // graphics
     for (int i = 0; i < npci; i++) if (pcis[i].cls == 4 && pcis[i].sub == 3 && pcis[i].vendor != 0x1002 && pcis[i].vendor != 0x10de) { struct pci *p = &pcis[i]; H = pci_map(p, 0); if (!H) continue; pci_enable(p); if (p->vendor == 0x1022) pci_w16(p, 0x42, (pci_r16(p, 0x42) & ~7) | 2);      // memory accesses see the processor's caches
         struct thread *t = thread_new("sound", worker, p); if (t) thread_ready(t); return; }
 }
+void hda_stop(void) { if (!S) return; running = false; for (int i = 0; i < 32; i++) if (vs[i]) vs[i]->go = false; w32(S, 0); w32(0x20, 0); for (int i = 0; i < npins; i++) get(pins[i].nid, 0x707, 0); sleep_ns(5 * MS); w32(8, 0); }      // silent first, so that the speakers do not click

@@ -80,6 +80,9 @@ void power_off(void) {
     panic("power off failed");
 }
 void power_reset(void) { __asm__ volatile("cli"); u8 *f = acpi_find("FACP"); if (f && *(u32 *)(f + 4) >= 129 && f[116] == 1) { outb(*(u64 *)(f + 120), f[128]); udelay(100000); } outb(0xcf9, 6); udelay(100000); ps2_cmd(0xfe); for (;;) __asm__ volatile("hlt"); }
+// The order matters: files first, then what makes noise or radio waves, then what was written meanwhile, and the drive last.
+void nvme_stop(void); void wifi_stop(void); void hda_stop(void);
+void devices_stop(void) { fs_sync(); hda_stop(); wifi_stop(); fs_sync(); nvme_stop(); }
 // Sleep: programs are held, everything is saved, the processors idle until a key or button is pressed. The desktop shows a black screen.
 // Firmware-assisted sleep (s2idle with the display switched off) needs the graphics driver and is not done yet.
 bool asleep;

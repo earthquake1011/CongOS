@@ -16,6 +16,7 @@ int blk_rw(struct blk *b, u64 block, u32 n, void *buf, bool write) {
 struct sqe { u32 cdw0, nsid; u64 rsv, mptr, prp1, prp2; u32 c10, c11, c12, c13, c14, c15; }; struct cqe { u32 dw0, rsv; u16 sqhd, sqid, cid, st; };
 struct queue { struct sqe *sq; struct cqe *cq; volatile u32 *sdb, *cdb; u32 tail, head; u8 phase; };
 struct nvme { struct blk b; volatile u8 *r; struct queue adm, io; struct bio *bios[QD]; u64 *prps[QD]; u64 used; struct waitq room; struct biow *fl[QD]; int shift; u32 maxpg; bool dead; struct range { u64 s, n; } *ok; u32 nok, capok; struct thread *th; };
+static struct nvme *all[4]; static int nall;
 static void push(struct queue *q, struct sqe *e) { q->sq[q->tail] = *e; q->tail = (q->tail + 1) % QD; __atomic_thread_fence(__ATOMIC_SEQ_CST); *q->sdb = q->tail; }
 static bool pop(struct queue *q, struct cqe *o) { volatile struct cqe *c = &q->cq[q->head]; if ((c->st & 1) != q->phase) return false; __atomic_thread_fence(__ATOMIC_ACQUIRE); o->dw0 = c->dw0; o->cid = c->cid; o->st = c->st >> 1; if (++q->head == QD) { q->head = 0; q->phase ^= 1; } return true; }
 static int admin(struct nvme *n, struct sqe *e, u32 *res) { e->cdw0 |= 1 << 16; push(&n->adm, e); struct cqe c; u64 end = now_ns() + 5000000000ull; while (!pop(&n->adm, &c)) { if (now_ns() > end) return -1; udelay(5); } *n->adm.cdb = n->adm.head; if (res) *res = c.dw0; return c.st & 0x7ff; }
@@ -53,7 +54,9 @@ static void start(struct pci *p) {
     e = (struct sqe){.cdw0 = 6, .nsid = 1, .prp1 = V2P(id)}; if (admin(n, &e, 0)) return; n->shift = id[128 + (id[26] & 15) * 4 + 2]; u64 sz = *(u64 *)id; if (n->shift < 9 || n->shift > 12 || *(u16 *)(id + 128 + (id[26] & 15) * 4)) { kprintf("nvme: unsupported sector format\n"); return; } n->b.blocks = sz >> (12 - n->shift);
     bool ir = pci_irq(p, irq, n, true); e = (struct sqe){.cdw0 = 5, .prp1 = V2P(n->io.cq), .c10 = (QD - 1) << 16 | 1, .c11 = 1 | (ir ? 2 : 0)}; if (admin(n, &e, 0)) return; e = (struct sqe){.cdw0 = 1, .prp1 = V2P(n->io.sq), .c10 = (QD - 1) << 16 | 1, .c11 = 1 << 16 | 1}; if (admin(n, &e, 0)) return;
     for (u32 i = 0; i < QD; i++) n->prps[i] = page_alloc_dma32(0);
-    page_free(id, 0); snprintf(n->b.name, sizeof n->b.name, "nvme%d", num++); n->b.submit = submit; n->b.flush = flush; n->b.priv = n; if (n->maxpg < BIO_MAX) { kprintf("nvme: transfer limit %u pages is too small\n", n->maxpg); return; } blk_add(&n->b); n->th = thread_new("nvme", watch, n); thread_ready(n->th);
+    page_free(id, 0); snprintf(n->b.name, sizeof n->b.name, "nvme%d", num++); n->b.submit = submit; n->b.flush = flush; n->b.priv = n; if (n->maxpg < BIO_MAX) { kprintf("nvme: transfer limit %u pages is too small\n", n->maxpg); return; } blk_add(&n->b); if (nall < 4) all[nall++] = n; n->th = thread_new("nvme", watch, n); thread_ready(n->th);
     kprintf("%s: %s, %lu MiB, %u-byte sectors\n", n->b.name, model, n->b.blocks >> 8, 1u << n->shift);
 }
 void nvme_init(void) { for (int i = 0; i < npci; i++) if (pcis[i].cls == 1 && pcis[i].sub == 8 && pcis[i].prog == 2) start(&pcis[i]); }
+// Before the power goes: the drive is told to put its own memory in order and answers when it has. Nothing can be read or written afterwards.
+void nvme_stop(void) { for (int i = 0; i < nall; i++) { struct nvme *n = all[i]; volatile u32 *cc = (volatile u32 *)(n->r + 0x14), *st = (volatile u32 *)(n->r + 0x1c); n->dead = true; *cc = (*cc & ~(3u << 14)) | 1u << 14; u64 t = now_ns(); while ((*st >> 2 & 3) != 2 && now_ns() - t < 5000000000ull) sleep_ns(1000000); kprintf("nvme: %s after %lu ms\n", (*st >> 2 & 3) == 2 ? "at rest" : "gave no answer", (now_ns() - t) / 1000000); } }

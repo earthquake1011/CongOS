@@ -174,12 +174,12 @@ static void us_release(struct file *f) {
     if (p) { s->peer = 0; if (p->peer == s) { p->peer = 0; us_put(s); } ev_wake(&p->q); us_put(p); }
     us_put(s);
 }
-s64 us_send(struct file *f, const struct iov *iv, int n, struct file **fds, int nf, bool nb) {
+s64 us_send(struct file *f, const struct iov *iv, int n, struct file **fds, int nf, int fl) {      // fl: 0x40 do not wait, 0x4000 no SIGPIPE
     struct usock *s = f->priv; u64 total = 0, done = 0; for (int i = 0; i < n; i++) total += iv[i].len;
     int k = 0; u64 ko = 0; if (!s->connected) return -ENOTCONN;
     do {
-        struct usock *p = s->peer; if (!p || p->shut_rd || s->shut_wr) { if (done) return done; sig_send(PROC, SIGPIPE); return -EPIPE; }
-        if (p->queued >= UQ_MAX) { if (nb || f->flags & O_NONBLOCK) return done ? (s64)done : -EAGAIN; int r = EV_WAIT(&s->q, !s->peer || s->peer->queued < UQ_MAX); if (r) return done ? (s64)done : r; continue; }
+        struct usock *p = s->peer; if (!p || p->shut_rd || s->shut_wr) { if (done) return done; if (!(fl & 0x4000)) sig_send(PROC, SIGPIPE); return -EPIPE; }
+        if (p->queued >= UQ_MAX) { if (fl & 0x40 || f->flags & O_NONBLOCK) return done ? (s64)done : -EAGAIN; int r = EV_WAIT(&s->q, !s->peer || s->peer->queued < UQ_MAX); if (r) return done ? (s64)done : r; continue; }
         u64 c = s->type == 1 ? MIN(total - done, 65536 - sizeof(struct urec)) : total; if (c > 1 << 20) return -EMSGSIZE;
         struct urec *r = kmalloc(sizeof *r + c); if (!r) return -ENOMEM;
         r->next = 0; r->len = c; r->off = 0; r->nf = nf; for (int i = 0; i < nf; i++) { r->fd[i] = fds[i]; file_get(fds[i]); } nf = 0;
