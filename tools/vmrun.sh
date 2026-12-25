@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run a shell script inside CongOS without a display and print its output: tools/vmrun.sh 'commands' [qemu args]. Builds first, in its own directory.
-cd "$(dirname "$0")/.." || exit 1
+cd "$(dirname "$0")/.." || exit 1 ; mkdir -p build
 d=build/vm-$$; mkdir -p $d/esp/EFI/BOOT; trap 'rm -rf $d' EXIT; printf '%s\n' "$1" > $d/autorun; shift
 flock build/lock sh -c "rm -f build/initrd.tar; ./build.sh AUTORUN=$d/autorun > $d/log 2>&1 && cp build/congos.efi $d/esp/EFI/BOOT/BOOTX64.EFI; r=\$?; rm -f build/initrd.tar; exit \$r" || { grep -E 'error' -A4 $d/log | cut -c1-240 | head -30; exit 1; }
 cp /usr/share/OVMF/OVMF_VARS_4M.fd $d/vars.fd

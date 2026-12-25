@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build, then run the kernel self-test on 1, 2 and 12 CPUs in parallel. Fails if any run does not pass.
-cd "$(dirname "$0")/.." || exit 1
+cd "$(dirname "$0")/.." || exit 1 ; mkdir -p build
 rm -f build/initrd.tar; ./build.sh SELFTEST=1 > build/log.txt 2>&1 || { grep -E 'error|warning' -A5 build/log.txt | head -40; echo "BUILD FAILED"; exit 1; }
 grep -E 'warning' -A5 build/log.txt | head -20
 mkdir -p build/esp/EFI/BOOT && cp build/congos.efi build/esp/EFI/BOOT/BOOTX64.EFI
