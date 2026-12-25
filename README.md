@@ -45,4 +45,5 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
 | `user/lib/` | User runtime, graphics, window protocol, image decoders |
 | `user/bin/` | Desktop, applications, shell, tools |
 | `packages/` | Signed package catalogue used by `install` |
-| `rootfs/` | Files copied into the system image (fonts, see `rootfs/usr/fonts/LICENSE`) |
+| `rootfs/` | Files copied into the system image (fonts, see `rootfs/usr/fonts/LICENSE`; MediaTek's unmodified Wi-Fi firmware, see `rootfs/lib/firmware/mediatek/LICENCE`) |
+| `tools/wifitest.c` | Runs the Wi-Fi driver against a simulated chip |
