@@ -1,0 +1,12 @@
+# docker compose up --build   then open http://localhost:6080
+# The ports are bound to this computer only: the screen has no password.
+services:
+  congos:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    image: hmc1011/congos:latest
+    devices: ["/dev/kvm:/dev/kvm"]      # remove this line on machines without KVM; it still runs, slowly
+    ports: ["127.0.0.1:6080:6080", "127.0.0.1:5700:5700"]
+    environment: { CONGOS_MEM: 2G, CONGOS_CPUS: "4" }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true

@@ -1,0 +1,3 @@
+// Temporary plain-HTTP transfer test; replaced by the TLS client.
+#include "../lib/net.h"
+int main(int c, char **v) { if (c < 4) return 1; int f = tcp_connect(v[1], strtol(v[2], 0, 10), 5000); if (f < 0) { dprintf(2, "fetch: %s: %s\n", v[1], strerr(f)); return 1; } dprintf(f, "GET %s HTTP/1.0\r\nHost: %s\r\n\r\n", v[3], v[1]); static char b[1 << 17]; u64 t = now_ns(), n = 0; s64 r; while ((r = read(f, b, sizeof b)) > 0) { n += r; if (c > 4) write(1, b, r); } u64 us = (now_ns() - t) / 1000; dprintf(2, "%lu bytes, %lu MB/s%s%s\n", n, n / MAX(us, 1), r < 0 ? ", error " : "", r < 0 ? strerr(r) : ""); return r < 0; }
