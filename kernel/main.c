@@ -1,7 +1,7 @@
 #include "os.h"
 #include "blk.h"
 void clock_local(void); void i2c_init(void); void tree_init(void); void guard_init(void); void procfs_init(void);
-void proc_cpu_init(void); void pci_init(void); void usb_init(void); void net_init(void); void e1000_init(void); void virtio_init(void);
+void proc_cpu_init(void); void pci_init(void); void usb_init(void); void net_init(void); void e1000_init(void); void virtio_init(void); void hostclip_init(void);
 void sched_init_cpu(void);
 static struct waitq pq[2]; static volatile int turn; static volatile bool done;
 static void ping(void *a) {
@@ -46,7 +46,7 @@ void kmain(struct bootinfo *bi) {
     { u32 r[4]; cpuid(1, 0, r); in_vm = r[2] >> 31; }
     kprintf("CongOS kernel\n");
     mm_init(bi); intr_init(); sched_init_cpu(); acpi_init(bi->rsdp); time_init(); proc_cpu_init(); smp_init();
-    vfs_init(P2V(bi->initrd), bi->initrd_size); pty_init(); event_init(); fb_init(bi); if (bi->fb_phys) { con_fb = mmio_map(bi->fb_phys, (u64)bi->fb_pitch * bi->fb_h * 4, true); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; } input_init(); pci_init(); usb_init(); net_init(); e1000_init(); virtio_init(); nvme_init(); wifi_init(); tree_init(); procfs_init(); guard_init();
+    vfs_init(P2V(bi->initrd), bi->initrd_size); pty_init(); event_init(); fb_init(bi); if (bi->fb_phys) { con_fb = mmio_map(bi->fb_phys, (u64)bi->fb_pitch * bi->fb_h * 4, true); con_w = bi->fb_w; con_h = bi->fb_h; con_pitch = bi->fb_pitch; } input_init(); pci_init(); usb_init(); net_init(); e1000_init(); virtio_init(); hostclip_init(); nvme_init(); wifi_init(); tree_init(); procfs_init(); guard_init();
     kprintf("mem: %lu MiB total, %lu MiB free; tsc %lu MHz; wall %lu\n", mem_total >> 20, mem_free >> 20, tsc_khz / 1000, wall_ns() / 1000000000);
     kprintf("fb: %ux%u pitch %u at %lx; initrd %lu KiB\n", bi->fb_w, bi->fb_h, bi->fb_pitch, (u64)bi->fb_phys, (u64)bi->initrd_size >> 10);
     thread_ready(thread_new("start", start, 0));

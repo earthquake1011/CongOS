@@ -2,7 +2,7 @@
 #include "../lib/gui.h"
 #define FS 15
 #define SB 4000
-typedef struct { u32 ch, fg, bg; u8 at; } cell;                     // at: 1 bold 2 dim 4 underline 8 reverse 16 italic(shown plain) 32 wide-left 64 wide-right
+typedef struct { u32 ch, fg, bg; u8 at; } cell;                     // at: 1 bold 2 dim 4 underline 8 reverse 16 italic(shown plain) 32 wide-left 64 wide-right 128 (last column) the line goes on below
 #define DFG 0xffd8dee9
 #define DBG 0xff14171d
 static cell *scr, *alt, *sb; static int sbn, sbh, view, cols, rows, cx, cy, sx, sy, top, bot, cw, ch, base, pid, mt; static cell pen = {' ', DFG, DBG, 0}, spen; static bool *dirty; static bool inalt, wrapn, cur = true, appcur, paste, mouse, mdrag, sgrm, autow = true, g0line, insert; static int curstyle;
@@ -11,6 +11,7 @@ static u32 pal(int i) { static const u32 b[16] = {0xff2a2f3a, 0xffe5655e, 0xff7f
 static cell *at(int y) { return scr + y * cols; }
 static void blank(int y, int a, int b) { cell c = {' ', pen.fg, pen.bg, 0}; for (int x = a; x < b; x++) at(y)[x] = c; dirty[y] = true; }
 static void scroll(int a, int b, int n) {                           // n > 0 moves text up
+    if (sel || selecting) { if (n > 0 && !inalt && a == 0 && b == rows - 1) { sely0 -= n; sely1 -= n; if (MIN(sely0, sely1) < -SB) sel = selecting = false; } else if (MAX(sely0, sely1) >= a && MIN(sely0, sely1) <= b) sel = selecting = false; }      // the selection stays with its text
     int h = b - a + 1; if (n > h) n = h; if (n < -h) n = -h;
     if (n > 0) { if (!inalt && a == 0) for (int i = 0; i < n; i++) { memcpy(sb + (u64)sbh * cols, at(i), cols * sizeof(cell)); sbh = (sbh + 1) % SB; sbn = MIN(sbn + 1, SB); if (view) view = MIN(view + 1, sbn); } memmove(at(a), at(a + n), (h - n) * cols * sizeof(cell)); for (int y = b - n + 1; y <= b; y++) blank(y, 0, cols); }
     else if (n < 0) { n = -n; memmove(at(a + n), at(a), (h - n) * cols * sizeof(cell)); for (int y = a; y < a + n; y++) blank(y, 0, cols); }
@@ -21,13 +22,13 @@ static int width(u32 c) { if (c < 0x300) return 1; if (c <= 0x36f || (c >= 0x200
 static void putch(u32 c) {
     if (g0line && c >= 'j' && c <= 'x') { static const u16 g[] = {0x2518, 0x2510, 0x250c, 0x2514, 0x253c, 0x23ba, 0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534, 0x252c, 0x2502}; c = g[c - 'j']; }
     int w = width(c); if (!w) return;
-    if (wrapn || cx + w > cols) { if (autow) { cx = 0; lf(); } else cx = cols - w; wrapn = false; }
+    if (wrapn || cx + w > cols) { if (autow) { at(cy)[cols - 1].at |= 128; cx = 0; lf(); } else cx = cols - w; wrapn = false; }
     if (insert) memmove(at(cy) + cx + w, at(cy) + cx, (cols - cx - w) * sizeof(cell));
     cell *k = at(cy) + cx; *k = pen; k->ch = c; if (w == 2) { k->at |= 32; k[1] = pen; k[1].ch = ' '; k[1].at |= 64; } dirty[cy] = true; cx += w; if (cx >= cols) { cx = cols - 1; wrapn = true; }
 }
 static void reply(const char *s) { write(mt, s, strlen(s)); }
-static void setalt(bool on) { if (on == inalt) return; cell *t = scr; scr = alt; alt = t; inalt = on; view = 0; if (on) for (int y = 0; y < rows; y++) blank(y, 0, cols); for (int y = 0; y < rows; y++) dirty[y] = true; }
-static int ps[32], np; static char priv, inter; static char osc[256]; static int on;
+static void setalt(bool on) { if (on == inalt) return; sel = selecting = false; cell *t = scr; scr = alt; alt = t; inalt = on; view = 0; if (on) for (int y = 0; y < rows; y++) blank(y, 0, cols); for (int y = 0; y < rows; y++) dirty[y] = true; }
+static int ps[32], np; static char priv, inter; static char osc[100000]; static int on;                        // long enough for 75 KB of copied text
 static void sgr(void) {
     if (!np) ps[np++] = 0;
     for (int i = 0; i < np; i++) { int p = ps[i];
@@ -35,6 +36,9 @@ static void sgr(void) {
         else if (p >= 30 && p < 38) pen.fg = pal(p - 30); else if (p == 39) pen.fg = DFG; else if (p >= 40 && p < 48) pen.bg = pal(p - 40); else if (p == 49) pen.bg = DBG; else if (p >= 90 && p < 98) pen.fg = pal(p - 82); else if (p >= 100 && p < 108) pen.bg = pal(p - 92);
         else if (p == 38 || p == 48) { u32 c = 0; if (i + 2 < np && ps[i + 1] == 5) { c = pal(ps[i + 2] & 255); i += 2; } else if (i + 4 < np && ps[i + 1] == 2) { c = 0xff000000 | (ps[i + 2] & 255) << 16 | (ps[i + 3] & 255) << 8 | (ps[i + 4] & 255); i += 4; } else break; if (p == 38) pen.fg = c; else pen.bg = c; } }
 }
+static int b64(int c) { return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1; }
+static void osc52(char *s) {                                        // a program copies text. Reading the clipboard this way ("?") is never answered
+    char *p = strchr(s, ';'), *o = s; if (!p) return; u32 v = 0; int n = 0; for (p++; *p && *p != '='; p++) { int d = b64(*p); if (d < 0) return; v = v << 6 | d; if ((n += 6) >= 8) { n -= 8; *o++ = v >> n; } } for (; *p; p++) if (*p != '=') return; clip_set(s, o - s); }
 static void csi(char f) {
     int a = np > 0 ? ps[0] : 0, b = np > 1 ? ps[1] : 0, n = MAX(a, 1); char t[64]; if (f != 'm') wrapn = false; dirty[cy] = true;
     if (priv == '?') { if (f == 'h' || f == 'l') for (int i = 0; i < np; i++) { bool h = f == 'h'; switch (ps[i]) { case 1: appcur = h; break; case 7: autow = h; break; case 25: cur = h; break; case 47: case 1047: setalt(h); break; case 1049: if (h) { sx = cx; sy = cy; spen = pen; setalt(true); } else { setalt(false); cx = sx; cy = sy; pen = spen; } break; case 1000: mouse = h; break; case 1002: case 1003: mouse = mdrag = h; break; case 1006: sgrm = h; break; case 2004: paste = h; break; } } else if (f == 'p' && inter == '$') { snprintf(t, 64, "\033[?%d;0$y", a); reply(t); } return; }
@@ -43,7 +47,7 @@ static void csi(char f) {
     switch (f) {
     case 'A': cy = MAX(cy - n, cy >= top ? top : 0); break; case 'B': case 'e': cy = MIN(cy + n, cy <= bot ? bot : rows - 1); break; case 'C': case 'a': cx = MIN(cx + n, cols - 1); break; case 'D': cx = MAX(cx - n, 0); break; case 'E': cy = MIN(cy + n, rows - 1); cx = 0; break; case 'F': cy = MAX(cy - n, 0); cx = 0; break; case 'G': case '`': cx = MIN(n, cols) - 1; break; case 'd': cy = MIN(n, rows) - 1; break;
     case 'H': case 'f': cy = CLAMP(a, 1, rows) - 1; cx = CLAMP(b, 1, cols) - 1; break;
-    case 'J': if (a == 0) { blank(cy, cx, cols); for (int y = cy + 1; y < rows; y++) blank(y, 0, cols); } else if (a == 1) { for (int y = 0; y < cy; y++) blank(y, 0, cols); blank(cy, 0, cx + 1); } else { for (int y = 0; y < rows; y++) blank(y, 0, cols); if (a == 3) sbn = view = 0; } break;
+    case 'J': if (a == 0) { blank(cy, cx, cols); for (int y = cy + 1; y < rows; y++) blank(y, 0, cols); } else if (a == 1) { for (int y = 0; y < cy; y++) blank(y, 0, cols); blank(cy, 0, cx + 1); } else { for (int y = 0; y < rows; y++) blank(y, 0, cols); if (a == 3) { sbn = view = 0; sel = selecting = false; } } break;
     case 'K': blank(cy, a == 0 ? cx : 0, a == 1 ? cx + 1 : cols); break;
     case 'L': if (cy >= top && cy <= bot) scroll(cy, bot, -n); break; case 'M': if (cy >= top && cy <= bot) { bool o = inalt; inalt = true; scroll(cy, bot, n); inalt = o; } break; case 'S': scroll(top, bot, n); break; case 'T': scroll(top, bot, -n); break;
     case 'P': n = MIN(n, cols - cx); memmove(at(cy) + cx, at(cy) + cx + n, (cols - cx - n) * sizeof(cell)); blank(cy, cols - n, cols); break; case '@': n = MIN(n, cols - cx); memmove(at(cy) + cx + n, at(cy) + cx, (cols - cx - n) * sizeof(cell)); blank(cy, cx, cx + n); break; case 'X': blank(cy, cx, MIN(cx + n, cols)); break;
@@ -62,7 +66,7 @@ static void feed(const u8 *p, s64 n) {
             switch (c) { case 27: st = 1; break; case '\n': case 11: case 12: lf(); wrapn = false; break; case '\r': dirty[cy] = true; cx = 0; wrapn = false; break; case 8: dirty[cy] = true; if (cx) cx--; wrapn = false; break; case 9: cx = MIN((cx | 7) + 1, cols - 1); dirty[cy] = true; break; case 14: g0line = true; break; case 15: g0line = false; break; }
         } else if (st == 1) { st = 0; switch (c) { case '[': st = 2; np = 0; priv = inter = 0; memset(ps, 0, sizeof ps); break; case ']': st = 3; on = 0; break; case 'P': case '_': case '^': case 'X': st = 4; break; case '(': st = 6; break; case ')': case '*': case '+': case '#': case '%': st = 7; break; case '7': sx = cx; sy = cy; spen = pen; break; case '8': dirty[cy] = true; cx = MIN(sx, cols - 1); cy = MIN(sy, rows - 1); pen = spen; break; case 'M': dirty[cy] = true; if (cy == top) scroll(top, bot, -1); else if (cy) cy--; break; case 'D': lf(); break; case 'E': cx = 0; lf(); break; case 'c': pen = (cell){' ', DFG, DBG, 0}; setalt(false); for (int y = 0; y < rows; y++) blank(y, 0, cols); cx = cy = top = 0; bot = rows - 1; cur = autow = true; appcur = mouse = mdrag = paste = insert = g0line = false; break; } }
         else if (st == 2) { if (c >= '0' && c <= '9') { if (!np) np = 1; ps[np - 1] = MIN(ps[np - 1] * 10 + c - '0', 99999); } else if (c == ';' || c == ':') { if (!np) np = 1; if (np < 32) np++; } else if (c >= '<' && c <= '?') priv = c; else if (c >= 32 && c < 48) inter = c; else if (c >= 64) { st = 0; csi(c); } else if (c == 27) st = 1; }
-        else if (st == 3) { if (c == 7 || c == 27) { osc[on] = 0; if ((osc[0] == '0' || osc[0] == '2') && osc[1] == ';') win_title(osc + 2); if (!strcmp(osc, "11;?")) reply("\033]11;rgb:1414/1717/1d1d\033\\"); if (!strcmp(osc, "10;?")) reply("\033]10;rgb:d8d8/dede/e9e9\033\\"); st = c == 27 ? 5 : 0; } else if (on < 255) osc[on++] = c; }
+        else if (st == 3) { if (c == 7 || c == 27) { osc[on < 0 ? 0 : on] = 0; if (!strncmp(osc, "52;", 3)) osc52(osc + 3); if ((osc[0] == '0' || osc[0] == '2') && osc[1] == ';') win_title(osc + 2); if (!strcmp(osc, "11;?")) reply("\033]11;rgb:1414/1717/1d1d\033\\"); if (!strcmp(osc, "10;?")) reply("\033]10;rgb:d8d8/dede/e9e9\033\\"); st = c == 27 ? 5 : 0; } else if (on >= 0) { if (on == sizeof osc - 1) on = -1; else osc[on++] = c; } }     // too long: dropped as a whole
         else if (st == 4) { if (c == 27) st = 5; else if (c == 7) st = 0; } else if (st == 5) st = c == '\\' ? 0 : 0; else if (st == 6) { g0line = c == '0'; st = 0; } else st = 0;
     }
 }
@@ -97,14 +101,22 @@ static void layout(void) {
     cell *ns = malloc((u64)SB * nc * sizeof(cell)); if (sb && sbn) { for (int i = 0; i < sbn; i++) { cell *d = ns + (u64)i * nc, *o = sb + (u64)((sbh - sbn + i + SB) % SB) * cols; for (int x = 0; x < nc; x++) d[x] = x < cols ? o[x] : (cell){' ', DFG, DBG, 0}; } sbh = sbn % SB; } free(sb); sb = ns;
     scr = n[0]; alt = n[1]; cy -= shift; cols = nc; rows = nr; cx = MIN(cx, cols - 1); cy = CLAMP(cy, 0, rows - 1); top = 0; bot = rows - 1; free(dirty); dirty = malloc(rows); all(); view = 0; sel = false; wrapn = false; u16 ws[4] = {rows, cols, win.s.w, win.s.h}; ioctl(mt, 0x5414, ws);
 }
+static cell *srow(int y) { return y < 0 ? sb + (u64)((sbh + y + SB) % SB) * cols : at(y); }      // y counts from the top of the screen; the scrollback is above it
+static bool ink(int x, int y) { u32 c = srow(y)[x].ch; return c > 32 && !(c >= 0x2500 && c < 0x2600); }
+static bool joined(int y) { return y + 1 < rows && y >= -sbn && (srow(y)[cols - 1].at & 128); }
 static void copysel(void) {
-    int a = sely0 * cols + selx0, b = sely1 * cols + selx1; if (a > b) { int t = a; a = b; b = t; } char *o = malloc((b - a + 1) * 4 + (b - a) / cols + 8); u64 n = 0; 
-    for (int p = a, y0 = -1; p <= b; p++) { int y = (p + cols * SB) / cols - SB, x = (p + cols * SB) % cols; if (y != y0) { if (y0 != -1 || p != a) { while (n && o[n - 1] == ' ') n--; o[n++] = '\n'; } y0 = y; } cell *r = y < 0 ? sb + (u64)((sbh + y + SB) % SB) * cols : at(y); if (!(r[x].at & 64)) n += utf8_put(o + n, r[x].ch); } while (n && o[n - 1] == ' ') n--; clip_set(o, n); free(o);
+    int a = sely0 * cols + selx0, b = sely1 * cols + selx1; if (a > b) { int t = a; a = b; b = t; } a = MAX(a, -sbn * cols); b = MIN(b, rows * cols - 1); if (a > b) return; char *o = malloc((u64)(b - a + 1) * 4 + (b - a) / cols + 8); u64 n = 0, word = 0;
+    for (int p = a; p <= b; p++) { int y = (p + cols * SB) / cols - SB, x = p + cols * SB - (y + SB) * cols; cell *r = srow(y); if (!(r[x].at & 64)) { if (r[x].ch <= 32) word = n + 1; n += utf8_put(o + n, r[x].ch); }
+        if (x == cols - 1 && p < b && !joined(y)) { o[n] = 0; if (r[x].ch > 32 && ink(0, y + 1) && (!strncmp(o + word, "https://", 8) || !strncmp(o + word, "http://", 7))) continue; while (n && o[n - 1] == ' ') n--; o[n++] = '\n'; word = n; } }      // programs such as Claude Code break a long link at the edge themselves: keep it in one piece
+    while (n && o[n - 1] == ' ') n--; clip_set(o, n); free(o);
 }
-static void dopaste(void) { char *c = clip_get(); if (!c) return; if (paste) reply("\033[200~"); for (char *p = c; *p; p++) if (*p == '\n' && !paste) *p = '\r'; reply(c); if (paste) reply("\033[201~"); free(c); }
+static void word(int x, int y) {                                    // double click: everything up to the next space, across a wrapped line
+    if (!ink(x, y)) return; selx0 = selx1 = x; sely0 = sely1 = y; while (selx0 ? ink(selx0 - 1, sely0) : sely0 > -sbn && joined(sely0 - 1) && ink(cols - 1, sely0 - 1)) if (selx0) selx0--; else { selx0 = cols - 1; sely0--; } while (selx1 < cols - 1 ? ink(selx1 + 1, sely1) : joined(sely1) && ink(0, sely1 + 1)) if (selx1 < cols - 1) selx1++; else { selx1 = 0; sely1++; } sel = true; all(); }
+static void dopaste(void) { char *c = clip_get(); if (!c) return; if (paste) reply("\033[200~"); for (char *p = c; *p; p++) if (*p == '\n' && !paste) *p = '\r'; else if (*p == 27) *p = ' '; reply(c); if (paste) reply("\033[201~"); free(c); }
 static void key(int code, int mods, int c) {
     if (mods & MOD_SHIFT && (code == K_PGUP || code == K_PGDN)) { view = CLAMP(view + (code == K_PGUP ? rows / 2 : -rows / 2), 0, sbn); all(); return; }
-    if ((mods & 3) == 3 && code == 46) { if (sel) copysel(); return; } if ((mods & 3) == 3 && code == 47) { dopaste(); return; }
+    if (code == 46 && mods & MOD_CTRL && (sel || mods & MOD_SHIFT)) { if (sel) { copysel(); sel = false; all(); } return; }    // as in Windows, plain Ctrl+C copies too while text is selected
+    if ((mods & 3) == 3 && code == 47) { dopaste(); return; }
     if (view) { view = 0; all(); } if (sel) { sel = false; all(); }
     char b[16]; int m = 1 + (mods & 1) + (mods & 4 ? 2 : 0) + (mods & 2 ? 4 : 0); const char *cur1 = code == K_UP ? "A" : code == K_DOWN ? "B" : code == K_RIGHT ? "C" : code == K_LEFT ? "D" : code == K_HOME ? "H" : code == K_END ? "F" : 0;
     if (cur1) { if (m > 1) snprintf(b, 16, "\033[1;%d%s", m, cur1); else snprintf(b, 16, "\033%s%s", appcur ? "O" : "[", cur1); reply(b); return; }
@@ -115,11 +127,12 @@ static void key(int code, int mods, int c) {
     int n = 0; if (mods & MOD_ALT) b[n++] = 27; n += utf8_put(b + n, c); write(mt, b, n);
 }
 static void mousef(int x, int y, int btn, int chg, int wh) {
-    int c = CLAMP((x - 4) / cw, 0, cols - 1), r = CLAMP((y - 4) / ch, 0, rows - 1); static int lc, lr; char b[40];
-    if (mouse && sgrm) { int k = -1; bool up = false; if (wh) k = wh > 0 ? 65 : 64; else if (chg) { k = chg == 1 ? 0 : chg == 2 ? 2 : 1; up = !(btn & chg); } else if (mdrag && btn && (c != lc || r != lr)) k = 32 + (btn & 1 ? 0 : btn & 2 ? 2 : 1); lc = c; lr = r; if (k >= 0) { snprintf(b, 40, "\033[<%d;%d;%d%c", k, c + 1, r + 1, up ? 'm' : 'M'); reply(b); } return; }
+    int c = CLAMP((x - 4) / cw, 0, cols - 1), r = CLAMP((y - 4) / ch, 0, rows - 1); static int lc, lr, cc = -1, cr; static u64 ct; char b[40];
+    if (mouse && sgrm && !(win.mods & MOD_SHIFT) && !selecting) {   // Shift selects text even in programs that use the mouse
+        int k = -1; bool up = false; if (wh) k = wh > 0 ? 65 : 64; else if (chg) { k = chg == 1 ? 0 : chg == 2 ? 2 : 1; up = !(btn & chg); } else if (mdrag && btn && (c != lc || r != lr)) k = 32 + (btn & 1 ? 0 : btn & 2 ? 2 : 1); lc = c; lr = r; if (k >= 0) { snprintf(b, 40, "\033[<%d;%d;%d%c", k, c + 1, r + 1, up ? 'm' : 'M'); reply(b); } return; }
     if (wh) { if (inalt) { for (int i = 0; i < 3; i++) reply(wh > 0 ? appcur ? "\033OB" : "\033[B" : appcur ? "\033OA" : "\033[A"); } else { int v = CLAMP(view - wh * 3, 0, sbn); if (v != view) { view = v; all(); } } return; }
-    if (chg == 1 && btn & 1) { selecting = true; sel = false; selx0 = c; sely0 = r - view; all(); } else if (selecting && btn & 1) { selx1 = c; sely1 = r - view; if (selx1 != selx0 || sely1 != sely0) sel = true; if (sel) all(); } else if (chg == 1) { selecting = false; if (sel) copysel(); }
-    if ((chg == 4 && btn & 4) || (chg == 2 && btn & 2)) dopaste();
+    if (chg == 1 && btn & 1) { bool two = c == cc && r - view == cr && now_ns() - ct < 400000000; cc = c; cr = r - view; ct = now_ns(); selecting = !two; sel = false; selx0 = selx1 = c; sely0 = sely1 = r - view; all(); if (two) word(c, r - view); } else if (selecting && btn & 1) { selx1 = c; sely1 = r - view; if (selx1 != selx0 || sely1 != sely0) sel = true; if (sel) all(); } else if (chg == 1) selecting = false;
+    if (chg == 2 && btn & 2 && sel) { copysel(); sel = false; all(); } else if ((chg == 4 && btn & 4) || (chg == 2 && btn & 2)) dopaste();     // right button: copy the selection, or paste
 }
 static void onfocus(bool f) { (void)f; dirty[cy] = true; }
 int main(int argc, char **argv) {

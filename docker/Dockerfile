@@ -8,7 +8,7 @@ RUN make -j"$(nproc)"
 FROM alpine:3.20
 RUN apk add --no-cache qemu-system-x86_64 ovmf novnc busybox-extras
 COPY --from=build /src/build/congos.efi /congos/EFI/BOOT/BOOTX64.EFI
-COPY --from=build /src/build/root/bin/mkcongfs /usr/local/bin/mkcongfs
+COPY --from=build /src/build/root/bin/mkcongfs /src/build/root/bin/webrelay /usr/local/bin/
 COPY docker/start.sh docker/index.html /
 VOLUME /data
 EXPOSE 6080 5700

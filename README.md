@@ -14,6 +14,8 @@ On Linux with Docker and KVM:
 
 Then open http://localhost:6080. From a checkout, `docker compose up --build` does the same.
 
+Text copied in CongOS also goes to your computer's clipboard, or waits behind the Copy button if you have not just pressed something in the page. In the terminal, select with the mouse (double click takes a whole word or link, Shift+drag works in programs that use the mouse) and press Ctrl+Shift+C. Programs in CongOS cannot read your computer's clipboard. The page must be opened as `localhost` or by address; `-e CONGOS_HOST=name` allows one other name.
+
 Shortcuts: Super opens the menu, Super+Enter a terminal, Super+E files, Super+S search, Super+Space switches Vietnamese Telex input.
 
 ## Build and test
@@ -31,6 +33,7 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
     tools/tlstest.py                 # broken and forged certificates, altered traffic
     tools/httptest.py                # reused, stale and cut connections, lengths that lie
     tools/installtest.py             # install with cut lines, altered packages, a kill and a power cut
+    node tools/webtest.js IMAGE      # the container's page: screen, copying to the host, other web sites are refused (needs Chrome)
     tools/uilat.sh                   # delays of the desktop while programs attack it
     tools/mockapi.py PORT            # scripted API for testing Claude Code offline
 

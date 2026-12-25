@@ -1,7 +1,8 @@
 <!doctype html><meta charset="utf-8"><title>CongOS</title>
-<style>html,body{margin:0;height:100%;background:#0d0f14;overflow:hidden;font:14px system-ui,sans-serif}#s{position:absolute;inset:0}#s canvas{cursor:none!important}#b{position:fixed;top:8px;right:8px;z-index:2;display:flex;gap:6px;opacity:.35;transition:opacity .15s}#b:hover,#b:focus-within{opacity:1}button{color:#e6e9ef;background:#2b303a;border:1px solid #4a5366;border-radius:8px;padding:6px 12px;cursor:pointer}#m{position:fixed;inset:0;display:grid;place-items:center;color:#98a1b2}</style>
+<style>html,body{margin:0;height:100%;background:#0d0f14;overflow:hidden;font:14px system-ui,sans-serif}#s{position:absolute;inset:0}#s canvas{cursor:none!important}#b{position:fixed;top:8px;right:8px;z-index:2;display:flex;gap:6px;opacity:.35;transition:opacity .15s}#b:hover,#b:focus-within{opacity:1}button{color:#e6e9ef;background:#2b303a;border:1px solid #4a5366;border-radius:8px;padding:6px 12px;cursor:pointer}#c{display:none}#c.new{display:block;background:#2f6fd6;border-color:#4c8dff}#n{position:fixed;top:48px;right:8px;z-index:2;max-width:min(420px,80vw);padding:8px 12px;border-radius:8px;color:#e6e9ef;background:#23272fee;border:1px solid #4a5366;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#m{position:fixed;inset:0;display:grid;place-items:center;color:#98a1b2}</style>
 <div id="m">Starting CongOS…</div><div id="s"></div>
-<div id="b"><button id="p" title="Types the text on your clipboard into CongOS">Paste</button><button id="f">Full screen</button></div>
+<div id="b"><button id="p" title="Types the text on your clipboard into CongOS">Paste</button><button id="c">Copy</button><button id="f">Full screen</button></div>
+<div id="n" hidden></div>
 <script type="module">
 import RFB from './core/rfb.js';
 const $ = id => document.getElementById(id); let rfb;
@@ -20,6 +21,28 @@ $('p').onclick = async () => {                       // plain key presses, so it
   }
   rfb.focus();
 };
+// Text copied in CongOS arrives here. It is foreign text: shown as text only, and without control characters, which could do harm when pasted into a terminal.
+let got = '', timer;
+const say = t => { $('n').textContent = t; $('n').hidden = false; clearTimeout(timer); timer = setTimeout(() => $('n').hidden = true, 6000); };
+const short = t => '“' + t.replace(/\s+/g, ' ').trim().slice(0, 80) + '”';
+async function copy() {                              // onto this computer's clipboard
+  try { await navigator.clipboard.writeText(got); return true; } catch { }
+  const a = document.createElement('textarea'); a.value = got; document.body.append(a); a.select(); const ok = document.execCommand('copy'); a.remove(); return ok;
+}
+async function take(byUser) {
+  // Without a click: only just after you pressed something here, so that a program cannot swap your clipboard behind your back.
+  const ok = (byUser || document.hasFocus() && navigator.userActivation?.isActive) && await copy();
+  $('c').className = ok ? '' : 'new'; say(ok ? 'Copied to your computer: ' + short(got) : 'Copied in CongOS. Press Copy to take it over: ' + short(got)); $('b').style.opacity = ok ? '' : 1;
+}
+function listen() {
+  const w = new WebSocket(`ws://${location.hostname}:5700/clip`); w.binaryType = 'arraybuffer';
+  w.onmessage = e => {
+    if (typeof e.data === 'string') return say(`The copied text is too long to take over (${Math.round(e.data / 1024) || 0} KB, the limit is 128 KB).`);
+    const t = new TextDecoder().decode(e.data.slice(0, 131072)).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''); if (t) { got = t; take(false); }
+  };
+  w.onclose = () => setTimeout(listen, 1500);
+}
+$('c').onclick = async () => { await take(true); rfb.focus(); };
 $('f').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); rfb.focus(); };
-connect();
+connect(); listen();
 </script>

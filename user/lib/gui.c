@@ -25,7 +25,7 @@ bool win_dispatch(void) {
         memcpy(q, part, off); s64 n = read(win.fd, (char *)q + off, sizeof q - off); if (n <= 0) return false; n += off; int k = n / sizeof(msg); off = n % sizeof(msg); memcpy(part, (char *)q + k * sizeof(msg), off);
         for (int i = 0; i < k; i++) switch (q[i].type) {
             case M_KEY: if (win.key && q[i].d) win.key(q[i].a, q[i].b, q[i].c); break;
-            case M_MOUSE: if (win.mouse) win.mouse(q[i].a, q[i].b, q[i].c, q[i].e, q[i].d); break;
+            case M_MOUSE: win.mods = q[i].s[0]; if (win.mouse) win.mouse(q[i].a, q[i].b, q[i].c, q[i].e, q[i].d); break;
             case M_RESIZE: rw = q[i].a; rh = q[i].b; break;
             case M_FOCUS: win.focused = q[i].a; if (win.focus) win.focus(q[i].a); redraw = true; break;
             case M_CLOSE: if (win.closed) win.closed(); else exit(0); break;
@@ -35,7 +35,8 @@ bool win_dispatch(void) {
     return true;
 }
 void win_loop(void) { for (;;) { win_flush(); struct pollfd p = {win.fd, POLLIN, 0}; poll(&p, 1, -1); if (!win_dispatch()) exit(0); } }
-void clip_set(const char *s, u64 n) { int f = open("/run/clipboard", O_WRONLY | O_CREAT | O_TRUNC, 0600); if (f >= 0) { write(f, s, n); close(f); } }
+// One clipboard for everything: a file, replaced as a whole. In a virtual machine that offers it, the text also goes out to the host; nothing ever comes in that way.
+void clip_set(const char *s, u64 n) { if (!n) return; char t[40]; snprintf(t, sizeof t, "/run/clipboard.%d", getpid()); int f = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0600); if (f < 0) return; s64 w = write(f, s, n); close(f); if (w != (s64)n) { unlink(t); return; } rename(t, "/run/clipboard"); if ((f = open("/dev/hostclip", O_WRONLY, 0)) >= 0) { write(f, s, n); close(f); } }
 char *clip_get(void) { return read_file("/run/clipboard", 0); }
 int launch(char *const *argv) { int p = fork(); if (!p) { if (fork()) exit(0); setsid(); SC(436, 3, ~0u, 0, 0, 0, 0); execvp(argv[0], (char **)argv); exit(127); } waitpid(p, 0, 0); return p; }
 #define CONF "/root/.config/desk"
