@@ -15,7 +15,7 @@ static struct waitq bell; static volatile bool rang; static bool bells;
 static void irq(void *a) { (void)a; R[0xd4204 / 4] = 0; rang = true; wake_all(&bell); }      // silent until the worker has emptied the rings
 static void rest(u64 ns) { u64 f = irq_save(); if (!rang) wait_on(&bell, now_ns() + ns); irq_restore(f); }
 #else
-static bool rang, bells = true, in_vm; static void rest(u64 ns) { sleep_ns(ns); }
+static struct waitq bell; static bool rang, bells = true, in_vm; static void rest(u64 ns) { sleep_ns(ns); }
 #endif
 #include "wpa.h"
 #define MS 1000000ul
@@ -33,9 +33,9 @@ static struct ring tx0, cmd, load, ev0, ev1, data;                 // frames, co
 static const char *step = "";
 static int order(u64 n) { int o = 0; while ((4096ull << o) < n) o++; return o; }
 static bool ring(struct ring *q, u32 reg, u32 n, bool rx) {         // descriptor and buffer addresses must be below 4 GiB
-    *q = (struct ring){ .reg = DMA + reg, .n = n, .slots = rx ? n : 8 }; q->d = page_alloc_dma32(order(n * 16)); if (!q->d) return false;
-    if (reg != 0x300) { q->buf = page_alloc_dma32(order((u64)q->slots * (rx ? RXLEN : SLOT))); if (!q->buf) return false; }
-    for (u32 i = 0; i < n; i++) if (rx) { q->d[i].buf0 = V2P(q->buf + i * RXLEN); q->d[i].ctrl = RXLEN << 16; } else q->d[i].ctrl = 1u << 31;
+    q->reg = DMA + reg; q->n = n; q->slots = rx ? n : 8; q->at = 0; if (!q->d && !(q->d = page_alloc_dma32(order(n * 16)))) return false;
+    if (reg != 0x300 && !q->buf) { q->buf = page_alloc_dma32(order((u64)q->slots * (rx ? RXLEN : SLOT))); if (!q->buf) return false; }
+    for (u32 i = 0; i < n; i++) if (rx) { q->d[i].buf0 = V2P(q->buf + i * RXLEN); q->d[i].info = 0; q->d[i].ctrl = RXLEN << 16; } else q->d[i].ctrl = 1u << 31;
     wr(q->reg + 8, 0); wr(q->reg + 12, 0); wr(q->reg, V2P(q->d)); wr(q->reg + 4, n); return true;
 }
 static u8 *tx_slot(struct ring *q) {                                 // the next free buffer, or 0 when the chip stops taking them
@@ -125,18 +125,21 @@ static bool start(void) {
      return mcu(C_CONFIG, 0, 1, &c, sizeof c, false) != 0;
 }
 static u8 mac[6];
-static void caps(void) {
+static void caps(bool tell) {
     u32 l = mcu(C_CAPS, 0, 1, 0, 0, true), at = HDR + 4; if (l < at) { kprintf("wifi: no answer about its abilities\n"); return; }
     for (int n = *(u16 *)(reply + HDR); n > 0 && at + 8 <= l; n--) { u32 t = *(u32 *)(reply + at), k = *(u32 *)(reply + at + 4); u8 *v = reply + at + 8; if (k > l - at - 8) break;
-        if (t == 7 && k >= 6) memcpy(mac, v, 6), kprintf("wifi: address %02x:%02x:%02x:%02x:%02x:%02x\n", v[0], v[1], v[2], v[3], v[4], v[5]); at += 8 + k; }
+        if (t == 7 && k >= 6) memcpy(mac, v, 6), !tell ? (void)0 : kprintf("wifi: address %02x:%02x:%02x:%02x:%02x:%02x\n", v[0], v[1], v[2], v[3], v[4], v[5]); at += 8 + k; }
 }
 static bool rsn_ok(const u8 *v, u32 k, bool *pmf) {                 // AES for single and group traffic, and a shared password
     if (k < 8 || memcmp(v, "\1\0\0\x0f\xac\4", 6)) return false; u32 n = v[6] | v[7] << 8, at = 8; bool pair = false, psk = false; if (n > 8 || at + n * 4 + 2 > k) return false;
     for (; n; n--, at += 4) if (!memcmp(v + at, "\0\x0f\xac\4", 4)) pair = true; n = v[at] | v[at + 1] << 8; at += 2; if (n > 8 || at + n * 4 > k) return false;
     for (; n; n--, at += 4) if (!memcmp(v + at, "\0\x0f\xac\2", 4)) psk = true; *pmf = at + 2 <= k && v[at] & 0x40; return pair && psk;
 }
+// What programs see and ask for, through /dev/wifi.
+enum { STARTING, SCANNING, IDLE, JOINING, ONLINE, FAILED }; static int state; static const char *problem = "";
+static struct { char ssid[33], pass[64]; bool want, scan, change; } ask_; static struct waitq idle;
 // Networks heard so far. Everything here comes from strangers over the air: check every length, never print control characters.
-struct bss { u8 id[6], ch, sec, gen, len; s8 dbm; u8 name[33]; bool ccmp, pmf, wmm, ht; u8 ampdu, mcs[2], rsn[66]; u16 htcap; }; static struct bss nets[64]; static int nnets;
+struct bss { u8 id[6], ch, sec, gen, len; s8 dbm; u8 name[33]; bool ccmp, pmf, wmm, ht; u8 ampdu, mcs[2], rsn[66]; u16 htcap; }; static struct bss nets[64], shown[64]; static int nnets, nshown;
 static struct bss ap; static bool joining, authorised, lost; static int auth_status, assoc_status, reason; static u16 aid;      // the network being joined
 struct meta { u64 pn; u16 sn; u8 tid, kid, part; bool secret, one, qos; };
 static void manage(const u8 *f, u32 n); static void in_order(const struct meta *m, const u8 *eth, u32 n); static void move_on(u8 tid, u16 to);
@@ -187,22 +190,22 @@ static bool scan(u8 round) {                                         // passive:
     static struct __attribute__((packed)) { u8 seq, bss, type, ssid_type, nssid, probes, func, ver; struct ssid s[4]; u16 delay, dwell, timeout; u8 ch_type, nch; u8 ch[32][2]; u16 ies_len; u8 ies[600]; u8 next, next_ssid; u16 min_dwell; u8 ext[32][2]; struct ssid es[6]; u8 bssid[6], rnd[6], pad[63], type_ext; } q;
     _Static_assert(sizeof q == 1186, "scan request layout"); memset(&q, 0, sizeof q); q.seq = round; q.ssid_type = 1; q.func = 1 << 5; q.ver = 1; q.ch_type = 4; q.nch = 32; q.next = 6; memset(q.bssid, 0xff, 6);
     for (int i = 0; i < 38; i++) { u8 *c = i < 32 ? q.ch[i] : q.ext[i - 32]; c[0] = i < 13 ? 1 : 2; c[1] = channel(i); }
-    step = "scan"; scan_done = false; if (!mcu(3, 0, 1, &q, sizeof q, false)) return false;
+    step = "scan"; if (round == 1) nnets = 0; scan_done = false; if (!mcu(3, 0, 1, &q, sizeof q, false)) return false;
     for (u64 end = now_ns() + 15000 * MS; !scan_done; sleep_ns(MS)) { take(&ev0, 0); take(&ev1, 0); take(&data, 0); if (now_ns() > end) return false; } take(&data, 0); kprintf("wifi: round %u: %u channels, %d networks so far\n", round, scanned, nnets); return true;
 }
 // ---- joining a network
 enum { SLOTS = 256 };
-static u8 *txbuf; static bool busy[SLOTS]; static u16 spare[SLOTS], nspare; static u32 dropped, tx_ok, tx_bad; static u8 rsn_ie[22] = { 48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0 };
+static u32 mgmt(u8 *f, u8 kind); static u8 *txbuf; static bool busy[SLOTS]; static u16 spare[SLOTS], nspare; static u32 dropped, tx_ok, tx_bad, badrun; static u64 heard; static u8 rsn_ie[22] = { 48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0 };
 static bool tx_frame(const u8 *f, u32 n, bool manage, u8 queue, bool protect) {      // never waits: called from any thread. Frames are Ethernet, or 802.11 for management
     if (!nspare || n > RXLEN - 64 || n < 14 || !txbuf) { dropped++; return false; } u32 i = spare[--nspare];
     u8 *b = txbuf + i * RXLEN; u32 *t = (u32 *)b, qos = ap.wmm ? 8 : 0; memset(b, 0, 64); memcpy(b + 64, f, n); busy[i] = true;
     t[0] = (n + 32) | (u32)(manage ? 0x10 : queue) << 25;
-    if (manage) { t[1] = 1u << 31 | 1 | 2 << 16 | 12 << 11; t[2] = 1u << 31 | 1 << 13 | f[0] >> 4; t[3] = 15 << 11 | 1 << 28; t[6] = 4; t[7] = 24 << 11; if (f[0] == 0xd0 && f[24] == 3 && !f[25]) t[5] = 1 << 14; }      // lowest rate, both antennas
+    if (manage) { t[1] = 1u << 31 | 1 | 2 << 16 | 12 << 11; t[2] = 1u << 31 | 1 << 13 | (f[0] & 12) << 2 | f[0] >> 4; t[3] = 15 << 11 | 1 << 28; t[6] = 4; t[7] = 24 << 11; if (f[0] == 0xd0 && f[24] == 3 && !f[25]) t[5] = 1 << 14; }      // lowest rate, both antennas
     else { t[1] = 1u << 31 | 1 | (f[12] >= 6 ? 1 << 15 : 0); t[2] = 2 << 4 | qos; t[3] = 15 << 11 | (protect ? 2 : 0); t[7] = 2 << 20 | qos << 16; }
     *(u16 *)(b + 32) = i | 0x8000; *(u32 *)(b + 40) = V2P(b + 64); *(u16 *)(b + 44) = n | 0x8000;
     struct desc *d = &tx0.d[tx0.at]; d->buf0 = V2P(b); d->buf1 = 0; d->info = 0; __atomic_store_n(&d->ctrl, 64u << 16 | 1u << 30, __ATOMIC_RELEASE); tx0.at = (tx0.at + 1) % tx0.n; wr(tx0.reg + 8, tx0.at); return true;
 }
-static void sent(const u8 *b, u32 len) { u32 n = *(u16 *)(b + 2) & 0x3ff; for (u32 i = 0; i < n && 12 + i * 4 <= len; i++) { u32 v = *(u32 *)(b + 8 + i * 4); if (v >> 31) { n++; continue; } if (v >> 13 & 3) tx_bad++; else tx_ok++; v = v >> 16 & 0x7fff; if (v < SLOTS && busy[v]) { busy[v] = false; spare[nspare++] = v; } } }
+static void sent(const u8 *b, u32 len) { u32 n = *(u16 *)(b + 2) & 0x3ff; for (u32 i = 0; i < n && 12 + i * 4 <= len; i++) { u32 v = *(u32 *)(b + 8 + i * 4); if (v >> 31) { n++; continue; } if (v >> 13 & 3) { tx_bad++; badrun++; } else { tx_ok++; badrun = 0; heard = now_ns(); } v = v >> 16 & 0x7fff; if (v < SLOTS && busy[v]) { busy[v] = false; spare[nspare++] = v; } } }
 static u32 tlv(u8 *b, u32 at, u16 tag, const void *v, u16 n) { *(u16 *)(b + at) = tag; *(u16 *)(b + at + 2) = n + 4; memcpy(b + at + 4, v, n); return at + 4 + n; }
 static bool station(bool peer, u8 state) {                           // table entry 1: the access point; 19: what it sends to everybody
     u8 m[256] = { 0 }; m[1] = peer ? 1 : 19; m[4] = 1; m[5] = peer ? 0 : 14; u32 at = 8, cnt = 2;
@@ -257,7 +260,7 @@ static bool ask(const u8 *f, u32 n, int *status) {                   // three tr
 static struct { bool have, keyed; u8 pmk[32], an[32], sn[32], next[48], ptk[48], gtk[16], gid; u64 replay; bool seen; const char *problem; } ws;
 static u8 eq[4][512]; static u16 eqn[4]; static u32 eqh, eqt; static u64 pn_one[16], pn_all[4]; static struct netif nif;
 static void payload(const struct meta *m, const u8 *e, u32 n) {
-    if (n < 14) return; bool secret = m->secret;
+    if (n < 14) return; bool secret = m->secret; if (secret) heard = now_ns();
     if (secret) { if (!ws.keyed) return; u64 *last = m->one ? &pn_one[m->tid] : &pn_all[m->kid]; if (m->pn < *last || (m->pn == *last && m->part != 1 && m->part != 2)) return; *last = m->pn; }                    // a number seen before means a replayed frame
     if (e[12] == 0x88 && e[13] == 0x8e) { if (!memcmp(e + 6, ap.id, 6) && n - 14 <= 512 && eqh - eqt < 4) { memcpy(eq[eqh % 4], e + 14, n - 14); eqn[eqh++ % 4] = n - 14; } return; }
     if (secret && authorised) net_rx(&nif, e, n);                    // nothing unencrypted ever reaches the network stack
@@ -317,7 +320,7 @@ static bool join(const char *ssid, const char *pass) {
     static const u8 rates[] = { 1, 8, 0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36, 50, 4, 48, 72, 96, 108 }, rates5[] = { 1, 8, 0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108 }, wmm[] = { 221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0 };
     u32 sl = strlen(ssid), pl = strlen(pass); int best = -1; bool heard = false; for (int i = 0; i < nnets; i++) if (nets[i].len == sl && !memcmp(nets[i].name, ssid, sl)) { heard = true; if (nets[i].ccmp && !nets[i].pmf && (best < 0 || nets[i].dbm > nets[best].dbm)) best = i; }
     final = true; if (best < 0) { step = heard ? "this network does not offer WPA2 with AES" : "network not heard"; return false; } if (pl < 8 || pl > 63) { step = "a WPA2 password has 8 to 63 characters"; return false; }
-    final = false; ap = nets[best]; memset(&ws, 0, sizeof ws); memset(busy, 0, sizeof busy); for (nspare = 0; nspare < SLOTS; nspare++) spare[nspare] = nspare; for (int i = 0; i < 8; i++) { batch[i].on = false; forget(&batch[i]); } todoh = todot = asked = tx_data = 0; asked_at = 0; grouping = false; eqh = eqt = 0; aid = 0; authorised = lost = false; reason = 0; memset(pn_all, 0, sizeof pn_all); rng_bytes(ws.sn, 32); wpa_pmk(pass, (const u8 *)ssid, sl, ws.pmk); joining = true;
+    final = false; ap = nets[best]; memset(&ws, 0, sizeof ws); memset(busy, 0, sizeof busy); for (nspare = 0; nspare < SLOTS; nspare++) spare[nspare] = nspare; for (int i = 0; i < 8; i++) { batch[i].on = false; forget(&batch[i]); } todoh = todot = asked = tx_data = badrun = 0; asked_at = 0; grouping = false; eqh = eqt = 0; aid = 0; authorised = lost = false; reason = 0; memset(pn_all, 0, sizeof pn_all); rng_bytes(ws.sn, 32); wpa_pmk(pass, (const u8 *)ssid, sl, ws.pmk); joining = true;
     if (!txbuf && !(txbuf = page_alloc_dma32(order(SLOTS * RXLEN)))) { step = "memory"; return false; }
     step = "power limit"; if (!power() || !channels(ap.ch)) return false; step = "station entry"; if (!station(true, 0)) return false; step = "channel"; if (!hold_channel(true)) return false;
     u8 f[256]; step = "authentication"; u32 n = mgmt(f, 0xb0); memcpy(f + n, "\0\0\1\0\0\0", 6); if (!ask(f, n + 6, &auth_status)) return false;
@@ -328,27 +331,47 @@ static bool join(const char *ssid, const char *pass) {
 }
 static void leave(void) { u8 f[26]; if (joining && aid && !lost) { u32 n = mgmt(f, 0xc0); f[n] = 3; f[n + 1] = 0; tx_frame(f, 26, true, 0, false); for (int i = 0; i < 20; i++) { pump(); sleep_ns(MS); } } authorised = joining = false; }
 static void numbers(void) { kprintf("wifi: sent %u, unanswered %u, dropped %u, put back in order %u, never came %u, groups %s\n", tx_ok, tx_bad, dropped, regrouped, late, grouping ? "both ways" : batch[0].on ? "received only" : "none"); }
+static void still_there(void) {                                      // after 5 quiet seconds an empty frame asks for an answer; ten unanswered ones in a row end the connection
+    static u64 at; u64 t = now_ns(); if (t - heard < 5000 * MS || t < at) return; at = t + 500 * MS; if (badrun >= 10) { lost = true; reason = 0; return; } u8 f[24]; mgmt(f, 0x48); f[1] = 1; tx_frame(f, 24, true, 0, false);
+}
+static bool look(void);
 static void stay(void) {                                             // carries the traffic until the connection ends
     if (!nif.send) { strlcpy(nif.name, "wlan0", 8); memcpy(nif.mac, mac, 6); nif.send = net_send; net_register(&nif); } net_link(&nif, true); u64 report = now_ns() + 5000 * MS; u32 seen = 0;
-    while (!lost && !ws.problem) { rang = false; wr(DMA + 0x200, rr(DMA + 0x200)); pump(); if (bells) wr(DMA + 0x204, 1 | 1 << 2 | 1 << 22); rest(bells ? 20 * MS : MS); if (in_vm && now_ns() > report) { report = now_ns() + 5000 * MS; if (tx_ok != seen) numbers(); seen = tx_ok; } } wr(DMA + 0x204, 0); net_link(&nif, false);      // the 20 ms are for overdue frames and lost interrupts numbers();
+    while (!lost && !ws.problem && !ask_.change) { still_there(); if (ask_.scan) { ask_.scan = false; look(); } rang = false; wr(DMA + 0x200, rr(DMA + 0x200)); pump(); if (bells) wr(DMA + 0x204, 1 | 1 << 2 | 1 << 22); rest(bells ? 20 * MS : MS); if (in_vm && now_ns() > report) { report = now_ns() + 5000 * MS; if (tx_ok != seen) numbers(); seen = tx_ok; } } wr(DMA + 0x204, 0); net_link(&nif, false);      // the 20 ms are for overdue frames and lost interrupts numbers();
 }
-static void use(const char *ssid, const char *pass) {                // a lost connection is tried again a few times, more slowly each time
-    for (int k = 0; k < 5; k++) { u64 t = now_ns(); if (join(ssid, pass)) { kprintf("wifi: connected after %lu ms, channel %u, %d dBm\n", (now_ns() - t) / MS, ap.ch, ap.dbm); k = 0; stay(); kprintf("wifi: connection lost, reason %d %s\n", reason, ws.problem ? ws.problem : ""); }
-        else { bool secret = !strcmp(step, "password check"); kprintf("wifi: could not connect: %s (auth %d, assoc %d, reason %d; sent %u, unanswered %u, dropped %u, received %u)%s\n", step, auth_status, assoc_status, reason, tx_ok, tx_bad, dropped, rx_mine, secret && ws.have ? ". The password is probably wrong" : ""); if (secret || final) { leave(); return; } }
-        leave(); sleep_ns((1000 * MS) << k); }
-    kprintf("wifi: gave up\n");
+static bool look(void) {                                             // two rounds of listening, then the new list replaces the old one
+    u64 t = now_ns(); if (!scan(1) || !scan(2)) { kprintf("wifi: stopped at: %s, after %lu ms, %d networks\n", step, (now_ns() - t) / MS, nnets); return false; }
+    for (int i = 1; i < nnets; i++) for (int k = i; k > 0 && nets[k].dbm > nets[k - 1].dbm; k--) { struct bss x = nets[k]; nets[k] = nets[k - 1]; nets[k - 1] = x; }
+    memcpy(shown, nets, sizeof nets); nshown = nnets; kprintf("wifi: heard %d networks in %lu ms\n", nnets, (now_ns() - t) / MS); return true;
 }
-static void list(void) {
-    for (int i = 1; i < nnets; i++) for (int k = i; k > 0 && nets[k].dbm > nets[k - 1].dbm; k--) { struct bss t = nets[k]; nets[k] = nets[k - 1]; nets[k - 1] = t; }
-    for (int i = 0; i < nnets; i++) { struct bss *n = &nets[i]; kprintf("wifi:  %d dBm  channel %u  Wi-Fi %u  %s  %s\n", n->dbm, n->ch, n->gen, n->sec & 4 ? n->sec & 16 || n->sec & 32 ? "WPA2/WPA3" : "WPA3" : n->sec & 2 ? "WPA2" : n->sec & 1 ? "WPA" : n->sec & 8 ? "WEP" : "open", n->len && n->name[0] ? (char *)n->name : "(hidden)"); }
+static void nap(u64 ns) { u64 f = irq_save(); if (!ask_.change && !ask_.scan) wait_on(&idle, ns ? now_ns() + ns : 0); irq_restore(f); }
+static bool use(void) {                                              // stays with the wanted network until told otherwise; tries again more and more slowly, at most once a minute. False: the chip failed
+    for (int k = 0; ask_.want && !ask_.change; k++) {
+        u64 t = now_ns(); state = JOINING; problem = ""; if (join(ask_.ssid, ask_.pass)) { kprintf("wifi: connected after %lu ms, channel %u, %d dBm\n", (now_ns() - t) / MS, ap.ch, ap.dbm); state = ONLINE; heard = now_ns(); k = 0; stay(); if (!ask_.change) kprintf("wifi: connection lost, reason %d %s\n", reason, ws.problem ? ws.problem : ""); problem = "connection lost"; }
+        else { bool secret = !strcmp(step, "password check") && ws.have; problem = secret ? "wrong password" : step; kprintf("wifi: could not connect: %s (auth %d, assoc %d, reason %d; sent %u, unanswered %u, dropped %u, received %u)\n", problem, auth_status, assoc_status, reason, tx_ok, tx_bad, dropped, rx_mine); if (secret || (final && strcmp(step, "network not heard"))) ask_.want = false; }
+        leave(); state = FAILED; if (!ask_.want || ask_.change) break; nap((1000 * MS) << (k < 6 ? k : 6)); if (ask_.change) break; if (!look()) return false; ask_.scan = false;
+    }
+    return true;
 }
-static bool config(char *ssid, char *pass);
-static void bring_up(void) {
-    u64 t = now_ns(); if (!start()) { kprintf("wifi: stopped at: %s (status %x, dma %x, sent %u/%u, taken %u/%u)\n", step, rr(MISC), rr(GLO), cmd.at, cmd.n ? rr(cmd.reg + 12) : 0, load.at, load.n ? rr(load.reg + 12) : 0); clr(GLO, 5); own(false); return; }
-    kprintf("wifi: firmware %s runs after %lu ms\n", version, (now_ns() - t) / MS); caps();
-    u8 q[8] = { 0 }; u32 l = mcu(C_EXT, X_TEMP, 1, q, 8, true); if (l >= HDR + 8) kprintf("wifi: chip temperature %u C\n", *(u32 *)(reply + HDR + 4)); else kprintf("wifi: no temperature\n");
-    step = "address"; static const u8 none[6]; t = now_ns(); bool ok = memcmp(mac, none, 6) && radio() && scan(1) && scan(2); if (ok) kprintf("wifi: heard %d networks in %lu ms\n", nnets, (now_ns() - t) / MS); else kprintf("wifi: stopped at: %s, after %lu ms, %d networks\n", step, (now_ns() - t) / MS, nnets);
-    list(); static char ssid[33], pass[64]; if (ok && config(ssid, pass)) { use(ssid, pass); memset(pass, 0, sizeof pass); } if (!ok) clr(GLO, 5); own(false);                        // hand the chip back to its firmware, which lets it rest
+static bool wake(void) {                                             // starts the chip from the beginning: about 200 ms, and nothing left over from before
+    u64 t = now_ns(); static bool told; if (start()) { step = "address"; if (!told) kprintf("wifi: firmware %s runs after %lu ms\n", version, (now_ns() - t) / MS); caps(!told); static const u8 none[6]; if (memcmp(mac, none, 6) && radio()) { u8 q[8] = { 0 }; u32 l = mcu(C_EXT, X_TEMP, 1, q, 8, true); if (!told && l >= HDR + 8) kprintf("wifi: chip temperature %u C\n", *(u32 *)(reply + HDR + 4)); told = true; return true; } }
+    kprintf("wifi: stopped at: %s (status %x, dma %x, sent %u/%u, taken %u/%u)\n", step, rr(MISC), rr(GLO), cmd.at, cmd.n ? rr(cmd.reg + 12) : 0, load.at, load.n ? rr(load.reg + 12) : 0); return false;
+}
+static void sleep_chip(void) { clr(GLO, 5); own(false); }
+static void run(void) {                                              // the chip rests unless a program wants something from it. A chip that fails three times in a row is left alone
+    ask_.scan = true; for (int bad = 0; bad < 3;) {
+        bool ok = wake(); if (ok) { while (ok && (ask_.scan || ask_.want)) { ask_.change = false; if (ask_.scan) { ask_.scan = false; int was = state; state = SCANNING; ok = look(); state = was == FAILED ? FAILED : IDLE; } if (ok && ask_.want) ok = use(); if (ask_.change && !ask_.want) state = IDLE; } }
+        sleep_chip(); if (ok) { bad = 0; ask_.change = false; while (!ask_.scan && !ask_.want) nap(0); } else { bad++; state = FAILED; problem = "the Wi-Fi chip stopped answering"; sleep_ns(1000 * MS); }
+    }
+}
+static u32 report(char *o, u32 cap) {
+    static const char *names[] = { "starting", "scanning", "idle", "connecting", "connected", "failed" }; u32 l = snprintf(o, cap, "state %s\n", names[state]); if (ask_.want || state == FAILED) l += snprintf(o + l, cap - l, "name %s\n", ask_.ssid); if (state == ONLINE) l += snprintf(o + l, cap - l, "signal %d\n", ap.dbm); if (*problem && state != ONLINE) l += snprintf(o + l, cap - l, "problem %s\n", problem);
+    for (int i = 0; i < nshown && l + 80 < cap; i++) { struct bss *n = &shown[i]; if (n->len && n->name[0]) l += snprintf(o + l, cap - l, "net %d %u %s %d %s\n", n->dbm, n->ch, n->sec & 4 ? "WPA3" : n->sec & 2 ? "WPA2" : n->sec & 1 ? "WPA" : n->sec & 8 ? "WEP" : "open", n->ccmp && !n->pmf, n->name); } return l;
+}
+static bool order_(char *b) {                                        // "scan", "leave", or "join", the name and the password on three lines
+    if (!strcmp(b, "scan") || !strcmp(b, "scan\n")) ask_.scan = true; else if (!strncmp(b, "leave", 5)) { ask_.want = false; ask_.change = true; memset(ask_.pass, 0, 64); }
+    else { if (strncmp(b, "join\n", 5)) return false; char *n = b + 5, *p = strchr(n, '\n'); if (!p) return false; *p++ = 0; char *e = strchr(p, '\n'); if (e) *e = 0; if (!*n || strlen(n) > 32 || strlen(p) > 63) return false; strlcpy(ask_.ssid, n, 33); strlcpy(ask_.pass, p, 64); ask_.want = ask_.change = true; }
+    rang = true; wake_all(&idle); wake_all(&bell); return true;
 }
 #ifndef WIFI_TEST
 static bool config(char *ssid, char *pass) {                         // for tests: network name and password on two lines, from the program that runs the virtual machine
@@ -356,9 +379,12 @@ static bool config(char *ssid, char *pass) {                         // for test
     for (u32 n = be(b); n; n--) { for (int i = 0; i < 64; i++) b[i] = inb(0x511); if (memcmp(b + 8, "opt/congos/wifi", 16)) continue; u32 len = be(b); outw(0x510, b[4] << 8 | b[5]); char *o = ssid; u32 k = 0, max = 32; for (; len; len--) { char c = inb(0x511); if (c == '\n') { o[k] = 0; if (o == pass) return true; o = pass; k = 0; max = 63; } else if (k < max) o[k++] = c; } return false; }
     return false;
 }
-static void worker(void *a) { (void)a; bring_up(); thread_exit(); }
+static s64 dev_read(struct file *f, void *b, u64 n, s64 *pos) { (void)f; char *t = page_alloc(1); if (!t) return -ENOMEM; u64 l = report(t, 8192), k = (u64)*pos < l ? MIN(n, l - *pos) : 0; memcpy(b, t + (k ? *pos : 0), k); *pos += k; page_free(t, 1); return k; }
+static s64 dev_write(struct file *f, const void *b, u64 n, s64 *pos) { (void)f; (void)pos; char t[128]; if (n >= sizeof t) return -EINVAL; memcpy(t, b, n); t[n] = 0; bool ok = order_(t); memset(t, 0, sizeof t); return ok ? (s64)n : -EINVAL; }
+static const struct fops dev_ops = { .read = dev_read, .write = dev_write };
+static void worker(void *a) { (void)a; if (config(ask_.ssid, ask_.pass)) ask_.want = true; run(); thread_exit(); }
 void wifi_init(void) {
     struct pci *p = 0; for (int i = 0; i < npci && !p; i++) if (pcis[i].vendor == 0x14c3 && (pcis[i].device == 0x7961 || pcis[i].device == 0x0608)) p = &pcis[i]; if (!p) return;
-    u64 sz = 0, b = pci_bar(p, 0, &sz); if (!b || sz < 0x100000) { kprintf("wifi: unexpected register window\n"); return; } pci_enable(p); R = mmio_map(b, sz, false); struct thread *t = thread_new("wifi", worker, 0); if (t) { t->cls = 1; bells = pci_irq(p, irq, 0, false); thread_ready(t); }
+    u64 sz = 0, b = pci_bar(p, 0, &sz); if (!b || sz < 0x100000) { kprintf("wifi: unexpected register window\n"); return; } pci_enable(p); R = mmio_map(b, sz, false); struct thread *t = thread_new("wifi", worker, 0); if (t) { t->cls = 1; dev_add("wifi", &dev_ops, 0); bells = pci_irq(p, irq, 0, false); thread_ready(t); }
 }
 #endif

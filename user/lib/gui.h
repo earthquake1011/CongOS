@@ -1,7 +1,7 @@
 #pragma once
 #include "gfx.h"
 // Window protocol: fixed-size messages over /run/desk; pixels live in a memfd shared with the desktop.
-enum { M_WIN = 1, M_DAMAGE, M_TITLE, M_WALLPAPER, M_POWER, M_KEY = 10, M_MOUSE, M_RESIZE, M_CLOSE, M_FOCUS };
+enum { M_WIN = 1, M_DAMAGE, M_TITLE, M_WALLPAPER, M_POWER, M_PLAIN, M_KEY = 10, M_MOUSE, M_RESIZE, M_CLOSE, M_FOCUS };
 typedef struct { u32 type; s32 a, b, c, d, e; char s[232]; } msg;
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
 enum { K_ESC = 1, K_BS = 14, K_TAB = 15, K_ENTER = 28, K_SPACE = 57, K_F1 = 59, K_F4 = 62, K_F5 = 63, K_KPENTER = 96, K_HOME = 102, K_UP, K_PGUP, K_LEFT, K_RIGHT, K_END, K_DOWN, K_PGDN, K_INS, K_DEL };
@@ -10,7 +10,7 @@ typedef struct {
     void (*key)(int code, int mods, int ch); void (*mouse)(int x, int y, int buttons, int changed, int wheel); void (*resized)(void); void (*closed)(void); void (*draw)(void); void (*focus)(bool);
 } window;
 extern window win;
-bool win_open(const char *title, int w, int h); void win_title(const char *t); void win_damage(rect r); void win_redraw(void);
+bool win_open(const char *title, int w, int h); void win_title(const char *t); void win_plain(bool on); void win_damage(rect r); void win_redraw(void);
 void win_flush(void);                                               // draw if win_redraw was called, then push damage to the desktop
 bool win_dispatch(void);                                            // handle pending messages; false when the desktop went away
 _Noreturn void win_loop(void); int desk_connect(void); int desk_send(int fd, const msg *m, int passfd);

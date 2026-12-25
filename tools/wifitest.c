@@ -2,6 +2,7 @@
 // The simulation follows the mt76 driver's description of the chip; it cannot prove that the real chip agrees.
 //   gcc -O1 -g -fsanitize=address,undefined -o build/wifitest tools/wifitest.c && build/wifitest
 #define _GNU_SOURCE
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,7 +18,7 @@ struct node { u64 size; u8 *b; };
 static u64 now; static char out[8192]; static int bad, fault; static u32 R[0x100000 / 4];
 #define CHECK(c, ...) do { if (!(c)) { bad++; printf("  WRONG: " __VA_ARGS__); puts(""); } } while (0)
 static u64 now_ns(void) { return now; }
-static void ap_tick(void); static void sleep_ns(u64 n) { now += n; if (now > 400000000000ull) { printf("  WRONG: scenario %d never ends\n%s", fault, out); exit(1); } ap_tick(); }
+static void ap_tick(void); static void stop_wanting(void); static void sleep_ns(u64 n) { now += n; if (now > 400000000000ull) { printf("  WRONG: scenario %d never ends\n%s", fault, out); exit(1); } if (now > 120000000000ull) stop_wanting(); ap_tick(); }
 static void udelay(u64 n) { now += n * 1000; }
 static void breathe(void) { }
 static void kprintf(const char *f, ...) { va_list a; va_start(a, f); size_t n = strlen(out); vsnprintf(out + n, sizeof out - n, f, a); va_end(a); }
@@ -27,6 +28,8 @@ static struct node *path_lookup(struct node *b, const char *p, bool f) { (void)b
 static void node_put(struct node *n) { free(n->b); free(n); }
 static s64 node_read(struct node *n, void *b, u64 len, u64 off) { if (off >= n->size) return 0; if (len > n->size - off) len = n->size - off; memcpy(b, n->b + off, len); return len; }
 static u32 rr(u32); static void wr(u32, u32);
+struct waitq { int x; }; struct pci; static jmp_buf finished; static u64 irq_save(void) { return 0; } static void irq_restore(u64 f) { (void)f; } static void wake_all(struct waitq *q) { (void)q; }
+static bool wait_on(struct waitq *q, u64 until) { (void)q; if (!until) longjmp(finished, 1); sleep_ns(until > now ? until - now : 0); return true; }
 struct netif { char name[8]; u8 mac[6]; void (*send)(struct netif *, const void *, u32); }; static bool link_up; static int delivered; static u8 order_seen[400]; static int norder;
 static void net_register(struct netif *n) { (void)n; } static void net_link(struct netif *n, bool up); static void net_rx(struct netif *n, const u8 *f, u32 len) { (void)n; (void)len; if (!memcmp(f + 12, "\x08\0", 2)) { delivered++; if (norder < 400) order_seen[norder++] = f[14 + 39]; } }
 static void rng_bytes(void *b, u64 n) { for (u64 i = 0; i < n; i++) ((u8 *)b)[i] = rand(); }
@@ -76,7 +79,7 @@ static void command(u8 *b, u32 len) {
     else if (id == C_EXT && b[41] == 0x21) { CHECK(len == 68 && !memcmp(b + 64, "\0\1\0\0", 4), "calibration source"); event(1, s, &zero, 4, 36); }
     else if (id == C_EXT && (b[41] == 0x3e || b[41] == 0x46 || b[41] == 0x4e)) { CHECK(len == 64 + (b[41] == 0x3e ? 12 : b[41] == 0x46 ? 4 : 80), "length of %x: %u", b[41], len); if (!(fault == 9 && b[41] == 0x4e)) event(1, s, &zero, 4, 36); }
     else if (id == 0x0f) { CHECK(len == 64 + 12 + 38 * 8 && b[72] == 13 && b[73] == 25, "channel list"); int open = 0; for (int i = 0; i < 38; i++) if (b[64 + 12 + i * 8 + 4] != 2) { open++; allowed = b[64 + 12 + i * 8]; } CHECK(open == (ifs == 3), "%d channels may transmit", open); domain = 1; }
-    else if (id == 3) { CHECK(domain && ifs == 3 && len == 64 + 1186, "scan too early"); CHECK(b[66] == 0 && b[69] == 0, "scan would transmit"); if (fault == 10) return; u8 e[16] = { b[64], 0, 0, 0, 38 }; CHECK(b[64] == ++rounds, "scan number"); beacons(); event(0x0d, 0, e, 16, 36); }
+    else if (id == 3) { CHECK(domain && ifs == 3 && len == 64 + 1186, "scan too early"); CHECK(b[66] == 0 && b[69] == 0, "scan would transmit"); if (fault == 10) return; u8 e[16] = { b[64], 0, 0, 0, 38 }; CHECK(b[64] == rounds % 2 + 1, "scan number"); rounds++; beacons(); event(0x0d, 0, e, 16, 36); }
     else if (id == 0x5d) { u32 k = b[68]; CHECK(len == 64 + 44 + k * 162 && k <= 8, "power table"); for (u32 i = 0; i < k; i++) for (int j = 1; j < 162; j++) CHECK(b[64 + 44 + i * 162 + j] <= 40, "power above the limit"); powered += k; }
     else if (id == 0xc0) { CHECK(b[38] == 0, "register read"); event(5, s, &zero, 4, 36); }
     else if (id == 0x1d) CHECK(len == 64 + 44, "queue settings");
@@ -126,18 +129,22 @@ static void ap_tick(void) {                                          // after th
     else if (phase == 7 && now - when > 180000000ull) { bool up = true; for (int i = 1; i < norder; i++) if (order_seen[i] <= order_seen[i - 1]) up = false; CHECK(up && norder == 197, "long run: %d frames, %s", norder, up ? "in order" : "mixed up"); CHECK(grouped == 3 && asked_ba == 1, "agreements %d, asked %d", grouped, asked_ba); sn_out = -1; phase = 9; mg(0xc0, "\3\0", 2); }
 }
 static bool config(char *ssid, char *pass) { if (fault >= 9 && fault < 12) return false; strcpy(ssid, fault == 21 ? "Nowhere" : "Test"); strcpy(pass, fault == 18 ? "sai mat khau" : "mat khau 123"); wpa_pmk("mat khau 123", (u8 *)"Test", 4, pmk); return true; }
+static void stop_wanting(void) { ask_.want = false; ask_.change = true; }
 static u32 at(u32 a) { CHECK(a < 0x100000 && !(a & 3), "register %x", a); return a / 4; }
 static u32 rr(u32 a) { now += 500; if (fault == 7) return ~0u; if (a >= 0x40000 && a < 0x50000) { u32 g = base << 16 | (a & 0xffff); return g == 0x70010200 ? 0x7961 : g == 0x18000140 ? R[at(a)] | (R[at(a)] & 1) << 4 : unknown(g); } return R[at(a)]; }
 static void wr(u32 a, u32 v) {
-    now += 200; CHECK(!(a >= 0x40000 && a < 0x50000 && base << 16 != 0x18000000), "write to %x%04x", base, a & 0xffff); R[at(a)] = v; if (a == 0xfe24c) base = v & 0xffff; if (a == OWN) R[a / 4] = v == 1 ? 4 : 0; if (fault == 8) return;
+    now += 200; CHECK(!(a >= 0x40000 && a < 0x50000 && base << 16 != 0x18000000), "write to %x%04x", base, a & 0xffff); if (a == 0x40140 && !(v & 1)) { evat[0] = evat[1] = done16 = done17 = tx0at = dataat = running = patched = domain = ifs = powered = want = got = regions = held = bssok = allowed = 0; R[MISC / 4] = 0; }      // a reset forgets everything
+    R[at(a)] = v; if (a == 0xfe24c) base = v & 0xffff; if (a == OWN) R[a / 4] = v == 1 ? 4 : 0; if (fault == 8) return;
     bool on = R[GLO / 4] & 1; if (a == DMA + 0x418) { CHECK(on || v == done17, "command before DMA is on"); if (on) drain(DMA + 0x410, &done17, false); } if (a == DMA + 0x408) { CHECK(on || v == done16, "firmware before DMA is on"); if (on) drain(DMA + 0x400, &done16, true); } if (a == DMA + 0x308 && on) { struct desc *d = (struct desc *)(u64)R[(DMA + 0x300) / 4]; while (tx0at != v) { u32 i = tx0at; tx0at = (tx0at + 1) % 512; CHECK(d[i].ctrl == (64u << 16 | 1u << 30), "transmit ring"); d[i].ctrl |= 1u << 31; frame_from_driver((u8 *)(u64)d[i].buf0); } }
 }
+static char list[8192];
 int main(int argc, char **argv) {
     static const char *name[] = { "normal start", "firmware files missing", "damaged length in firmware file", "firmware start unanswered", "patch lock refused", "firmware never ready", "answer with a wrong length", "chip vanished from the bus", "chip stops taking data", "receiver command unanswered", "scan never ends", "interface refused", "router does not answer", "router refuses", "channel never granted", "message 3 altered", "router announces other security", "chip never confirms frames", "wrong password", "message 3 replayed", "message 3 repeated", "network not there" };
     if (argc < 2) {                                                  // every scenario in its own process, four at a time
         char c[400]; snprintf(c, 400, "seq 0 21 | xargs -P 4 -I{} sh -c 'o=$(timeout 40 %s {} 2>&1); r=$?; printf \"%%s\\n\" \"$o\"; [ $r = 0 ] || { echo \"  scenario {} failed ($r)\"; exit 1; }'", argv[0]); int r = system(c); puts(r ? "FAIL" : "PASS"); return !!r; }
-    fault = atoi(argv[1]); bring_up(); printf("%s: %llu ms simulated\n", name[fault], (unsigned long long)now / 1000000); if (!fault || getenv("V")) printf("%s", out);
-    if (!fault) { CHECK(regions == 5 && got == want && running == 2 && protected_, "regions %u", regions); CHECK(strstr(out, "02:11:22:33:44:55") && strstr(out, "temperature 47"), "answers"); CHECK(rounds == 2 && strstr(out, "round 2: 38 channels, 6 networks") && strstr(out, "heard 6 networks") && strstr(out, "-30 dBm  channel 36  Wi-Fi 6  WPA3  Nhà 5G") && strstr(out, "-45 dBm  channel 6  Wi-Fi 3  WPA2  Quán cà phê") && strstr(out, "(hidden)") && strstr(out, "bad?[2J") && !strchr(out, 27), "network list"); CHECK(strstr(out, "connected after") && arrived == 100 && m4 >= 1 && phase == 9, "connection: %d frames, phase %d", arrived, phase); for (u32 i = 0; i < regions && i < 16; i++) printf("  part at %08x, mode %08x\n", dl[i][0], dl[i][1]); u32 n = seq; CHECK(!mcu(C_EXT, 1, 1, 0, 0, true) && !mcu(C_EXT, 0x21, 1, 0, 0, true) && seq == n, "calibration memory commands must be refused"); }
-    else if (fault >= 12) { const char *w[] = { "could not connect: authentication", "could not connect: authentication", "could not connect: channel", "password check", "fake router", "connected after", "password is probably wrong", "connected after", "connected after", "network not heard" }; CHECK(strstr(out, w[fault - 12]), "expected: %s, got: %s", w[fault - 12], strstr(out, "Test") ? strstr(out, "Test") : out); if (strstr(w[fault - 12], "connected")) CHECK(installs <= 4 * (int)joins, "key installed again: %d", installs); else CHECK(!link_up && !(keys & 1), "connected anyway"); CHECK(auths <= 60, "%u attempts", auths); }
-    else { if (fault == 6) CHECK(strstr(out, "stopped at: address") && !ifs, "went on without an address"); if (fault == 9 || fault == 10 || fault == 11) CHECK(strstr(out, "firmware ____") , "firmware"); CHECK(strstr(out, "stopped at") || strstr(out, "unknown chip"), "failure not reported: %s", out); CHECK(fault == 7 || !(R[GLO / 4] & 5), "DMA left on"); } CHECK(now < (fault == 0 || fault >= 12 ? 300000000000ull : 25000000000ull), "took too long"); return bad != 0;
+    fault = atoi(argv[1]); ask_.want = config(ask_.ssid, ask_.pass); if (!setjmp(finished)) run(); report(list, sizeof list); printf("%s: %llu ms simulated\n", name[fault], (unsigned long long)now / 1000000); if (!fault || getenv("V")) printf("%s", out);
+    if (!fault) { CHECK(regions == 5 && got == want && running == 2 && protected_, "regions %u", regions); CHECK(strstr(out, "02:11:22:33:44:55") && strstr(out, "temperature 47"), "answers"); CHECK(rounds >= 2 && strstr(out, "round 2: 38 channels, 6 networks") && strstr(out, "heard 6 networks") && strstr(list, "net -30 36 WPA3 0 Nhà 5G\n") && strstr(list, "net -45 6 WPA2 1 Quán cà phê\n") && strstr(list, "bad?[2J") && !strchr(list, 27) && !strchr(out, 27), "network list: %s", list);
+        char big[200]; memset(big, 'a', 199); memcpy(big, "join\n", 5); big[100] = '\n'; big[199] = 0; char j1[] = "join\nx", j2[] = "join\n\npw", j3[] = "steal", j4[] = "scan"; CHECK(!order_(big) && !order_(j1) && !order_(j2) && !order_(j3) && order_(j4), "requests from programs"); CHECK(strstr(out, "connected after") && arrived == 100 && m4 >= 1 && phase == 9, "connection: %d frames, phase %d", arrived, phase); for (u32 i = 0; i < regions && i < 16; i++) printf("  part at %08x, mode %08x\n", dl[i][0], dl[i][1]); u32 n = seq; CHECK(!mcu(C_EXT, 1, 1, 0, 0, true) && !mcu(C_EXT, 0x21, 1, 0, 0, true) && seq == n, "calibration memory commands must be refused"); }
+    else if (fault >= 12) { const char *w[] = { "could not connect: authentication", "could not connect: authentication", "could not connect: channel", "wrong password", "fake router", "connected after", "wrong password", "connected after", "connected after", "network not heard" }; CHECK(strstr(out, w[fault - 12]), "expected: %s, got: %s", w[fault - 12], strstr(out, "Test") ? strstr(out, "Test") : out); if (strstr(w[fault - 12], "connected")) CHECK(installs <= 4 * (int)joins, "key installed again: %d", installs); else CHECK(!link_up && !(keys & 1), "connected anyway"); CHECK(auths <= 60, "%u attempts", auths); }
+    else { if (fault == 6) CHECK(strstr(out, "stopped at: address") && !ifs, "went on without an address"); if (fault == 9 || fault == 10 || fault == 11) CHECK(strstr(out, "firmware ____") , "firmware"); CHECK(strstr(out, "stopped at") || strstr(out, "unknown chip"), "failure not reported: %s", out); CHECK(fault == 7 || !(R[GLO / 4] & 5), "DMA left on"); } CHECK(now < (fault == 0 || fault >= 12 ? 300000000000ull : 90000000000ull), "took too long"); return bad != 0;
 }

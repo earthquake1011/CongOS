@@ -11,6 +11,7 @@ static bool buffer(int w, int h) {
     win.map = p; win.maplen = n; win.s = surf_wrap(p, w, h, w); msg m = {.type = M_WIN, .a = w, .b = h}; strlcpy(m.s, win.title, 64); strlcpy(m.s + 64, win.icon ? win.icon : "file", 32); desk_send(win.fd, &m, f); close(f); return true;
 }
 bool win_open(const char *t, int w, int h) { fonts_init(); win.fd = desk_connect(); if (win.fd < 0) { dprintf(2, "no desktop: %s\n", strerr(win.fd)); return false; } strlcpy(win.title, t, 64); redraw = true; return buffer(w, h); }
+void win_plain(bool on) { static bool was; if (on == was) return; was = on; msg m = {.type = M_PLAIN, .a = on}; desk_send(win.fd, &m, -1); }      // for passwords: no Telex
 void win_title(const char *t) { if (!strcmp(t, win.title)) return; strlcpy(win.title, t, 64); msg m = {.type = M_TITLE}; strlcpy(m.s, t, 64); desk_send(win.fd, &m, -1); }
 void win_damage(rect r) { win.dirty = rect_or(win.dirty, rect_and(r, (rect){0, 0, win.s.w, win.s.h})); }
 void win_redraw(void) { redraw = true; }
@@ -57,6 +58,7 @@ bool button(rect r, const char *l, bool pri, bool hov) { surf *s = &win.s; round
 void icon_draw(surf *s, int x, int y, int z, const char *n) {
 #define P(v) ((v) * z / 48)
     if (!strcmp(n, "drive") || !strcmp(n, "sysdrive")) { round_rect(s, (rect){x + P(4), y + P(14), P(40), P(20)}, P(5), 0xffc3cad6); round_rect(s, (rect){x + P(4), y + P(25), P(40), P(9)}, P(4), 0xff8b95a7); fill(s, (rect){x + P(4), y + P(24), P(40), P(4)}, 0xffa7b0c0); round_rect(s, (rect){x + P(34), y + P(28), P(5), MAX(P(3), 2)}, 1, 0xff5fe08a); if (*n == 's') { round_rect(s, (rect){x + P(8), y + P(8), P(14), P(14)}, P(4), 0xff4c8dff); text(s, f_bold, MAX(P(11), 6), x + P(11), y + P(19), 0xffffffff, "C"); } return; }
+    if (!strcmp(n, "wifi")) { for (int i = 0; i < 4; i++) round_rect(s, (rect){x + P(6 + i * 10), y + P(32 - i * 8), P(7), P(9 + i * 8)}, 1, 0xff4c8dff); return; }
     if (!strcmp(n, "desktop")) { round_rect(s, (rect){x + P(4), y + P(8), P(40), P(27)}, P(4), 0xff39414f); round_rect(s, (rect){x + P(7), y + P(11), P(34), P(21)}, P(2), 0xff4c8dff); fill(s, (rect){x + P(7), y + P(28), P(34), P(4)}, 0xff2f6fd6); fill(s, (rect){x + P(21), y + P(35), P(6), P(5)}, 0xff8b95a7); round_rect(s, (rect){x + P(14), y + P(39), P(20), P(3)}, 1, 0xff8b95a7); return; }
     if (!strcmp(n, "tasks")) { round_rect(s, (rect){x + P(4), y + P(6), P(40), P(36)}, P(7), 0xff1f3a34); round_frame(s, (rect){x + P(4), y + P(6), P(40), P(36)}, P(7), 0xff3f8f74); static const s8 q[7][2] = {{9, 27}, {15, 27}, {19, 15}, {25, 35}, {29, 21}, {32, 27}, {39, 27}}; for (int i = 0; i < 6; i++) line(s, x + P(q[i][0]), y + P(q[i][1]), x + P(q[i + 1][0]), y + P(q[i + 1][1]), z / 18.f, 0xff5fe0a8); return; }
     if (!strcmp(n, "claude")) { round_rect(s, (rect){x + P(4), y + P(4), P(40), P(40)}, P(10), 0xffd97757); float c = z / 2.f; static const s8 d[6][2] = {{0, 12}, {10, 6}, {10, -6}, {0, -12}, {-10, -6}, {-10, 6}}; for (int i = 0; i < 6; i++) line(s, x + c, y + c, x + c + d[i][0] * z / 48.f, y + c + d[i][1] * z / 48.f, z / 13.f, 0xffffffff); return; }

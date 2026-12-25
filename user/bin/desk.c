@@ -1,10 +1,11 @@
 // The desktop: compositor, window manager, panel, launcher menu and desktop icons.
 #include "../lib/gui.h"
+#include "../lib/wifi.h"
 #define TITLE_H 34
 #define PANEL_H 48
 #define RAD 10
 int telex_word(const char *raw, int n, u32 *out);
-typedef struct cl { int fd; u32 *map; u64 maplen; surf s; rect r; char title[64], icon[32]; bool mapped, min, max; rect old; struct cl *below; int off; char part[sizeof(msg)]; } cl;   // r is the content area
+typedef struct cl { int fd; u32 *map; u64 maplen; surf s; rect r; char title[64], icon[32]; bool mapped, min, max, plain; rect old; struct cl *below; int off; char part[sizeof(msg)]; } cl;   // r is the content area
 static cl *top; static surf fb, back, wall, glass; static int W, H, mx, my, btn, mods; static bool bgr, vi, menu, ctx, caps; static rect dmg[16]; static int ndmg; static int lsock, inp; static cl *drag, *grab; static int dragmode, ox, oy; static rect dr0; static int ctxx, ctxy; static u64 lastclick; static int lx, ly;
 static struct { const char *name, *icon; char *argv[5]; surf img; } apps[40] = {{"Files", "folder", {"files", 0}}, {"Terminal", "term", {"term", 0}}, {"Text Editor", "edit", {"edit", 0}}, {"Claude Code", "claude", {"term", "sh", "-c", "cd /D; [ -x /usr/bin/claude ] || install claude; claude; exec sh", 0}}, {"Task Manager", "tasks", {"tasks", 0}}, {"Settings", "gear", {"settings", 0}}}; static int napps = 6;
 static struct { char name[128]; const char *icon; } ic[64]; static int nic, icsel = -1;
@@ -32,11 +33,13 @@ static rect curs(void) { return (rect){mx - 1, my - 1, 15, 22}; }
 static rect panel(void) { return (rect){0, H - PANEL_H, W, PANEL_H}; }
 static rect logo(void) { return (rect){8, H - PANEL_H + 6, 40, 36}; }
 static rect sbox(void) { return (rect){56, H - PANEL_H + 6, MIN(260, W / 5), 36}; }
+static int wlan = -1;                                                // Wi-Fi: -1 no adapter, 0 not connected, 1 to 4 signal, 5 connecting
+static rect wifir(void) { return (rect){W - 180, H - PANEL_H + 7, 34, 34}; }
 static rect langr(void) { return (rect){W - 138, H - PANEL_H + 11, 34, 26}; }
 static rect menur(void) { return (rect){8, H - PANEL_H - 8 - (napps + 3) * 40 - 8, 250, (napps + 3) * 40 + 8}; }
 static const char *ctxi[] = {"New Folder", "Open Terminal", "Change Wallpaper", "Settings"};
 static rect ctxr(void) { return (rect){MIN(ctxx, W - 200), MIN(ctxy, H - PANEL_H - 140), 196, 8 + 4 * 32}; }
-static void task_layout(int i, rect *r) { int n = 0; for (cl *c = top; c; c = c->below) n += c->mapped; rect b = sbox(); int x = b.x + b.w + 10, w = n ? MIN(180, (W - 150 - x) / n) : 0; *r = (rect){x + i * w, H - PANEL_H + 6, w - 6, 36}; }
+static void task_layout(int i, rect *r) { int n = 0; for (cl *c = top; c; c = c->below) n += c->mapped; rect b = sbox(); int x = b.x + b.w + 10, w = n ? MIN(180, (W - 194 - x) / n) : 0; *r = (rect){x + i * w, H - PANEL_H + 6, w - 6, 36}; }
 static int by_fd(const void *a, const void *b) { return (*(cl **)a)->fd - (*(cl **)b)->fd; }
 static int tasks(cl **o) { int n = 0; for (cl *c = top; c; c = c->below) if (c->mapped && n < 32) o[n++] = c; sort(o, n, 8, by_fd); return n; }
 static rect icr(int i) { int per = MAX((H - PANEL_H - 20) / 100, 1); return (rect){14 + i / per * 104, 14 + i % per * 100, 96, 92}; }
@@ -65,18 +68,18 @@ static const char *mname(int i) { return i < napps ? apps[i].name : (const char 
 static const char *micon(int i) { return i < napps ? apps[i].icon : "power"; } static const char *cname(int i) { return ctxi[i]; }
 // --- search: apps, settings, open windows, folders, files, and text inside files
 static const struct { const char *name, *tab, *icon, *words; } sets[] = {
-    {"Wallpaper", "wallpaper", "image", "background desktop picture theme hinh nen anh nen giao dien personalization"}, {"Display", "display", "desktop", "screen resolution graphics man hinh do phan giai monitor"}, {"Storage", "storage", "drive", "disk space drive o dia o cung dung luong bo nho luu tru free"},
+    {"Wallpaper", "wallpaper", "image", "background desktop picture theme hinh nen anh nen giao dien personalization"}, {"Display", "display", "desktop", "screen resolution graphics man hinh do phan giai monitor"}, {"Wi-Fi", "wi-fi", "wifi", "wifi wireless network internet mang khong day ket noi mat khau"}, {"Storage", "storage", "drive", "disk space drive o dia o cung dung luong bo nho luu tru free"},
     {"Power", "power", "power", "nguon battery pin"}, {"Sleep", "power", "power", "ngu suspend"}, {"Restart", "power", "power", "khoi dong lai reboot"}, {"Shut down", "power", "power", "tat may power off"}, {"About this computer", "about", "gear", "thong tin may system info cpu ram memory processor version bo xu ly phien ban"}};
 static const char *akeys[] = {"thu muc explorer o dia tep tin file manager", "cmd console shell cli dong lenh lenh", "notepad soan thao van ban note ghi chu", "ai tro ly lap trinh code assistant anthropic", "quan ly tac vu tien trinh process cpu ram memory kill end task tat chuong trinh treo lag", "cai dat thiet lap control panel tuy chinh"};
 enum { R_APP, R_SET, R_WIN, R_DIR, R_FILE, R_TEXT }; static const char *kinds[] = {"App", "Setting", "Window", "Folder", "File", "Text match"}, *chips[] = {"All", "Apps", "Settings", "Folders", "Files"};
-static struct res { int kind, idx, score; } rs[80]; static int nrs, ssel, stop_, chip; static bool sopen; static char q[200]; static char recent[16][300]; static int nrecent; static int cpipe = -1, cpid; static u64 cat_; static char cq[200];
+static struct res { int kind, idx, score; } rs[80]; static int nrs, ssel, stop_, chip; static bool sopen; static char q[200], typed[200]; static bool typed_ok; static char recent[16][300]; static int nrecent; static int cpipe = -1, cpid; static u64 cat_; static char cq[200];
 static rect sr(void) { return (rect){56, H - PANEL_H - 10 - MIN(560, H - PANEL_H - 30), MIN(640, W - 80), MIN(560, H - PANEL_H - 30)}; }
 static int srows(void) { return (sr().h - 58) / 54; }
 static void cstop(void) { if (cpipe >= 0) { close(cpipe); cpipe = -1; kill(cpid, SIGKILL); } }
 static void add_res(int kind, int idx, int score) { if (chip && !(chip == 1 ? kind == R_APP || kind == R_WIN : chip == 2 ? kind == R_SET : chip == 3 ? kind == R_DIR : kind == R_FILE || kind == R_TEXT)) return; int i = nrs; if (nrs == 80) { if (rs[79].score >= score) return; i = 79; } else nrs++; for (; i && rs[i - 1].score < score; i--) rs[i] = rs[i - 1]; rs[i] = (struct res){kind, idx, score}; }
 static int words(char *b, char **w) { int n = 0; for (char *p = b; *p && n < 8;) { while (*p == ' ') p++; if (!*p) break; w[n++] = p; while (*p && *p != ' ') p++; if (*p) *p++ = 0; } return n; }
 static int by_path(const char *p) { for (int i = 1; i < nsix; i++) { const char *s = strrchr(p, '/'); char t[600]; if (!s || strcmp(s + 1, snames + six[i].name)) continue; index_path(i, t, sizeof t); if (!strcmp(t, p)) return i; } return -1; }
-static void search_run(void) {
+static void search_for(void) {
     char b[200], *w[8]; fold(q, b, sizeof b); int nw = words(b, w), sc; nrs = ssel = stop_ = 0; cstop(); cat_ = 0; index_refresh();
     if (!nw) { for (int i = 0; i < nrecent; i++) { int k = by_path(recent[i]); if (k > 0) add_res((six[k].mode & S_MT) == S_DIR ? R_DIR : R_FILE, k, 1000 - i); } for (int i = 0; i < napps; i++) add_res(R_APP, i, 500 - i); return; }
     char t[1300], fn[1300]; for (int i = 0; i < napps; i++) { fold(apps[i].name, fn, 200); if ((sc = match_score(fn, w, nw))) add_res(R_APP, i, sc + 90); else if (i < NELEM(akeys) && (sc = match_score(akeys[i], w, nw))) add_res(R_APP, i, sc + 40); }
@@ -89,13 +92,17 @@ static void search_run(void) {
     }
     if (strlen(q) >= 3 && (!chip || chip == 4)) { cat_ = now_ns() + 200000000; strlcpy(cq, b, sizeof cq); fold(q, cq, sizeof cq); }
 }
+// typed holds the keys as pressed: Telex turns "wifi" into "ưìi", which finds nothing
+static void search_run(void) {
+    search_for(); if (nrs || !vi || !typed_ok || !*typed || !strcmp(typed, q)) return; char keep[sizeof q]; strlcpy(keep, q, sizeof keep); strlcpy(q, typed, sizeof q); search_for(); strlcpy(q, keep, sizeof q);
+}
 static void content_start(void) {                                    // a child scans file contents, so typing never waits for the disk
     int p[2]; cat_ = 0; if (pipe2(p, O_CLOEXEC) < 0) return; if (!(cpid = fork())) { char *w[8]; int nw = words(cq, w), hits = 0; static char d[65536], fd_[140000]; char t[1300]; close(p[0]);
         for (int i = 1; i < nsix && hits < 40; i++) { if ((six[i].mode & S_MT) != S_REG || !six[i].size || six[i].size > 4 << 20) continue; int a = i; bool hid = snames[six[i].name] == '.'; while (six[a].parent) { a = six[a].parent; hid |= snames[six[a].name] == '.'; } const char *r = snames + six[a].name; if (hid || (strcmp(r, "D") && strcmp(r, "E") && strcmp(r, "root"))) continue; index_path(i, t, sizeof t); int f = open(t, O_RDONLY, 0); if (f < 0) continue; bool hit = false; s64 n; while (!hit && (n = read(f, d, sizeof d - 1)) > 0) { if (memcmp(d, "\x7f" "ELF", 4) == 0) break; bool bin = false; for (int k = 0; k < n && k < 1000; k++) bin |= !d[k]; if (bin) break; d[n] = 0; fold(d, fd_, sizeof fd_); hit = true; for (int k = 0; k < nw; k++) hit &= strstr(fd_, w[k]) != 0; } close(f); if (hit) { hits++; write(p[1], &i, 4); } } exit(0); }
     close(p[1]); cpipe = p[0];
 }
 static void content_read(void) { int v[32]; s64 n = read(cpipe, v, sizeof v); if (n <= 0) { close(cpipe); cpipe = -1; return; } for (int i = 0; i < n / 4; i++) { bool dup = false; for (int k = 0; k < nrs; k++) dup |= rs[k].kind >= R_DIR && rs[k].idx == v[i]; if (!dup) add_res(R_TEXT, v[i], 0); } damage(pad(sr())); }
-static void sopen_set(bool on) { if (sopen == on) return; sopen = on; if (on) { load_apps(); q[0] = 0; chip = 0; search_run(); } else cstop(); damage(pad(sr())); damage(panel()); }
+static void sopen_set(bool on) { if (sopen == on) return; sopen = on; if (on) { load_apps(); q[0] = typed[0] = 0; chip = 0; search_run(); } else cstop(); damage(pad(sr())); damage(panel()); }
 static void remember(const char *p) { int i = 0; while (i < nrecent && strcmp(recent[i], p)) i++; if (i == nrecent && nrecent < 16) nrecent++; if (i == 16) i = 15; memmove(recent + 1, recent, i * sizeof *recent); strlcpy(recent[0], p, 300); mkdir("/root/.config", 0755); int f = open("/root/.config/recent", O_WRONLY | O_CREAT | O_TRUNC, 0600); for (i = 0; i < nrecent; i++) dprintf(f, "%s\n", recent[i]); close(f); }
 static void raise(cl *);
 static void sgo(int i, bool where) {
@@ -141,7 +148,8 @@ covered:
         if (sopen && *q) text(&qs, f_sans, 14, b.x + 40 - off, b.y + 23, C_TEXT, q); else text(&qs, f_sans, 14, b.x + 40, b.y + 23, C_DIM, "Search anything"); if (sopen) fill(&s, (rect){b.x + 40 + tw - off + 1, b.y + 9, 1, 18}, C_TEXT);
         cl *t[32]; int k = tasks(t); for (int i = 0; i < k; i++) { rect r; task_layout(i, &r); surf z = surf_clip(s, r); bool on = t[i] == act; if (on || rect_has(r, mx, my)) round_rect(&z, r, 9, on ? 0x2cffffff : 0x18ffffff); round_rect(&z, (rect){r.x + r.w / 2 - (on ? 14 : 4), r.y + r.h - 3, on ? 28 : 8, 3}, 1, on ? C_ACC : 0xff7b8496); icon_draw(&z, r.x + 8, r.y + 7, 22, t[i]->icon[0] ? t[i]->icon : "file"); z = surf_clip(z, (rect){r.x, r.y, r.w - 8, r.h}); text(&z, f_sans, 13, r.x + 37, r.y + 23, t[i]->min ? C_DIM : C_TEXT, t[i]->title); }
         u64 now = wall_s() + tz(), dn = now / 86400 + 719468; u32 e = dn / 146097, y = dn - e * 146097, yy = (y - y / 1460 + y / 36524 - y / 146096) / 365, doy = y - (365 * yy + yy / 4 - yy / 100), mp = (5 * doy + 2) / 153, dd = doy - (153 * mp + 2) / 5 + 1, mm = mp < 10 ? mp + 3 : mp - 9; char tm[32]; snprintf(tm, sizeof tm, "%02lu:%02lu", now / 3600 % 24, now / 60 % 60); text(&s, f_bold, 14, W - 16 - text_w(f_bold, 14, tm, -1), p.y + 21, C_TEXT, tm); snprintf(tm, sizeof tm, "%02u/%02u/%u", dd, mm, yy + e * 400 + (mm <= 2)); text(&s, f_sans, 12, W - 16 - text_w(f_sans, 12, tm, -1), p.y + 38, C_DIM, tm);
-        rect v = langr(); round_rect(&s, v, 7, vi ? C_ACC : 0x20ffffff); text(&s, f_bold, 12, v.x + 9, v.y + 18, 0xffffffff, vi ? "VI" : "EN");
+        if (wlan >= 0) { rect r = wifir(); if (rect_has(r, mx, my)) round_rect(&s, r, 7, 0x20ffffff); for (int i = 0; i < 4; i++) round_rect(&s, (rect){r.x + 6 + i * 6, r.y + 20 - i * 4, 4, 6 + i * 4}, 1, i < wlan && wlan < 5 ? C_TEXT : 0xff566072); if (!wlan) line(&s, r.x + 6, r.y + 8, r.x + 28, r.y + 27, 2, C_RED); }
+        rect v = langr(); bool viet = vi && !(act && act->plain); round_rect(&s, v, 7, viet ? C_ACC : 0x20ffffff); text(&s, f_bold, 12, v.x + 9, v.y + 18, 0xffffffff, viet ? "VI" : "EN");
     }
     if (sopen && rect_and(pad(sr()), d).w) draw_search(&s);
     if (menu) { rect m = menur(); if (rect_and(pad(m), d).w) draw_rows(&s, m, napps + 3, 40, mname, micon); }
@@ -190,6 +198,7 @@ static void press(int b) {
     rect p = panel(); bool was = menu;
     if (rect_has(p, mx, my)) {
         if (rect_has(logo(), mx, my)) { sopen_set(false); open_menu(); return; } if (was) close_menus(); if (rect_has(sbox(), mx, my)) { sopen_set(!sopen); return; }
+        if (wlan >= 0 && rect_has(wifir(), mx, my)) { char *a[] = {"settings", "wi-fi", 0}; launch(a); return; }
         if (rect_has(langr(), mx, my)) { vi = !vi; damage(p); return; }
         cl *t[32]; int k = tasks(t); for (int i = 0; i < k; i++) { rect r; task_layout(i, &r); if (rect_has(r, mx, my)) { if (t[i] == active()) minimize(t[i]); else raise(t[i]); } } return;
     }
@@ -228,8 +237,9 @@ static void key(int code, int val) {
     cl *a = active(); if (!a && !sopen) return;
     msg k = {.type = M_KEY, .a = code, .b = mods, .c = c, .d = val};
     if (!val) { deliver(a, k); return; }
+    if (sopen) { if (!*q) { *typed = 0; typed_ok = true; } int l = strlen(typed); if (code == K_BS) typed_ok = false; else if (c >= 32 && c < 127 && l < 198 && !(mods & (MOD_CTRL | MOD_ALT))) { typed[l] = c; typed[l + 1] = 0; } }
     bool letter = (c | 32) >= 'a' && (c | 32) <= 'z' && !(mods & (MOD_CTRL | MOD_ALT));
-    if (vi && letter) {
+    cl *top_ = active(); if (vi && letter && !(top_ && top_->plain && !sopen)) {
         if (nraw > 30) nraw = nshown = 0;
         raw[nraw++] = c; u32 o[40]; int n = telex_word(raw, nraw, o), same = 0; while (same < n && same < nshown && o[same] == shown[same]) same++;
         for (int i = same; i < nshown; i++) deliver(a, (msg){.type = M_KEY, .a = K_BS, .c = '\b', .d = 1, .e = 1});
@@ -265,6 +275,7 @@ static bool client(cl *c) {
     } else if (fd >= 0) close(fd);
     if (m.type == M_DAMAGE && c->mapped && !c->min) damage(rect_and((rect){c->r.x + m.a, c->r.y + m.b, m.c, m.d}, c->r));
     if (m.type == M_TITLE) { m.s[63] = 0; strlcpy(c->title, m.s, 64); damage((rect){c->r.x, c->r.y - TITLE_H, c->r.w, TITLE_H}); damage(panel()); }
+    if (m.type == M_PLAIN) { c->plain = m.a; nraw = nshown = 0; damage(panel()); }
     if (m.type == M_POWER) { extern int powerask; powerask = m.a + 1; }
     if (m.type == M_WALLPAPER) { m.s[231] = 0; conf_set("wallpaper", m.s); set_wall(m.s); }
     return true;
@@ -278,7 +289,8 @@ int main(void) {
         for (int i = 0; i < ndmg; i++) compose(dmg[i]);
         if (ndmg && frames) { dprintf(2, "desk: %dx%d, first frame after %lu ms\n", W, H, now_ns() / 1000000); frames = 0; } ndmg = 0;
         struct pollfd pf[68] = {{inp, POLLIN, 0}, {lsock, POLLIN, 0}, {cpipe, POLLIN, 0}, {nfd, POLLIN, 0}}; cl *who[68]; int n = 4; for (cl *c = top; c && n < 68; c = c->below) { who[n] = c; pf[n++] = (struct pollfd){c->fd, POLLIN, 0}; }
-        u64 s = wall_s(), nn = now_ns(); poll(pf, n, warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : (60 - s % 60) * 1000 + 50); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
+        static u64 wat; static struct wifi wn; if (wlan != -2 && now_ns() >= wat) { wifi_look(&wn); int o = wlan; wlan = !wn.there ? -2 : !strcmp(wn.state, "connected") ? 1 : !strcmp(wn.state, "connecting") ? 5 : 0; if (wlan == 1) for (int i = 0; i < wn.n; i++) if (!strcmp(wn.net[i].name, wn.name)) wlan = wifi_bars(wn.net[i].dbm); if (o != wlan) damage(panel()); wat = now_ns() + (wlan > 0 && wlan < 5 ? 5000000000 : 1500000000); }
+        u64 s = wall_s(), nn = now_ns(); int most = wlan >= 0 ? 1500 : 60050; poll(pf, n, warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : MIN((int)(60 - s % 60) * 1000 + 50, most)); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
         if (wall_s() / 60 != min) { min = wall_s() / 60; damage(panel()); }
         if (pf[0].revents) input();
         if (pf[1].revents) { int c = SC(288, lsock, 0, 0, O_CLOEXEC | O_NONBLOCK, 0, 0); if (c >= 0) { cl *k = calloc(1, sizeof *k), **q = &top; k->fd = c; while (*q) q = &(*q)->below; *q = k; } }
