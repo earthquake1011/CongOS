@@ -40,16 +40,30 @@ void blit_alpha(surf *d, int x, int y, const surf *s, rect f) {     // straight 
     rect r = rect_and(rect_and((rect){x, y, f.w, f.h}, (rect){x - f.x, y - f.y, s->w, s->h}), d->clip);
     for (int j = 0; j < r.h; j++) { u32 *o = d->px + (s64)(r.y + j) * d->stride + r.x; const u32 *i = s->px + (s64)(r.y + j - y + f.y) * s->stride + r.x - x + f.x; for (int k = 0; k < r.w; k++) { u32 a = i[k] >> 24; o[k] = mix(o[k], i[k], a + (a >> 7)); } }
 }
-void shadow(surf *s, rect r, int n, int alpha) {
+void shadow(surf *s, rect r, int n, int alpha) {                    // soft falloff from a table; the middle is left alone because the window covers it
+    static u8 t[33][33]; static int tn; if (n > 32) n = 32; if (tn != n) { tn = n; for (int y = 0; y <= n; y++) for (int x = 0; x <= n; x++) { float d = 1 - fsqrt(x * x + y * y) / n; t[y][x] = d > 0 ? d * d * d * 255 : 0; } }
     rect o = rect_and((rect){r.x - n, r.y - n, r.w + 2 * n, r.h + 2 * n}, s->clip);
     for (int y = o.y; y < o.y + o.h; y++) {
-        u32 *p = s->px + (s64)y * s->stride; int dy = MAX(MAX(r.y - y, y - (r.y + r.h - 1)), 0);
+        u32 *p = s->px + (s64)y * s->stride; int dy = MAX(MAX(r.y - y, y - (r.y + r.h - 1)), 0), ey = MIN(y - r.y, r.y + r.h - 1 - y), in = ey >= 12 ? 0 : 12;   // corners are covered too: the box on top is rounded
         for (int x = o.x; x < o.x + o.w; x++) {
-            int ey = MIN(y - r.y, r.y + r.h - 1 - y), in = ey >= 10 ? 0 : 10;   // corners are covered too: the box on top may be rounded
             if (!dy && x >= r.x + in && x < r.x + r.w - in) { x = r.x + r.w - in - 1; continue; }
-            int dx = MAX(MAX(r.x - x, x - (r.x + r.w - 1)), 0); float d = 1 - fsqrt(dx * dx + dy * dy) / n; if (d > 0) p[x] = mix(p[x], 0, d * d * alpha);
+            int a = t[dy][MAX(MAX(r.x - x, x - (r.x + r.w - 1)), 0)] * alpha >> 8; if (a) { u32 q = p[x]; int k = 256 - a; p[x] = 0xff000000 | ((q & 0xff00ff) * k >> 8 & 0xff00ff) | ((q & 0xff00) * k >> 8 & 0xff00); }
         }
     }
+}
+void surf_blur(surf *d, const surf *s, int rad) {                   // three box passes, close to a gaussian; the cost does not depend on the radius
+    int W = s->w, H = s->h; u32 *a = d->px, *tmp = malloc((u64)W * H * 4); for (int y = 0; y < H; y++) memcpy(a + (s64)y * W, s->px + (s64)y * s->stride, W * 4);
+    for (int pass = 0; pass < 6; pass++) {
+        u32 *i = pass & 1 ? tmp : a, *o = pass & 1 ? a : tmp; int n = W, m = H, k = 2 * rad + 1; if (pass & 1) { n = H; m = W; }   // each pass blurs rows and transposes
+        for (int y = 0; y < m; y++) { u32 *l = i + (s64)y * n; int r = 0, g = 0, b = 0; for (int x = -rad; x <= rad; x++) { u32 q = l[CLAMP(x, 0, n - 1)]; r += q >> 16 & 255; g += q >> 8 & 255; b += q & 255; }
+            for (int x = 0; x < n; x++) { o[(s64)x * m + y] = 0xff000000 | r / k << 16 | g / k << 8 | b / k; u32 q = l[MIN(x + rad + 1, n - 1)], z = l[MAX(x - rad, 0)]; r += (int)(q >> 16 & 255) - (int)(z >> 16 & 255); g += (int)(q >> 8 & 255) - (int)(z >> 8 & 255); b += (int)(q & 255) - (int)(z & 255); } }
+    }
+    free(tmp);
+}
+void round_corners(surf *s, rect r, int rad, u32 *save, bool restore) {      // call with restore = false before drawing a box and true afterwards: its corners become see-through
+    for (int k = 0; k < 4; k++) for (int y = 0; y < rad; y++) for (int x = 0; x < rad; x++) {
+        int px = k & 1 ? r.x + r.w - rad + x : r.x + x, py = k & 2 ? r.y + r.h - rad + y : r.y + y; if (!rect_has(s->clip, px, py)) continue;
+        u32 *p = s->px + (s64)py * s->stride + px, *q = save + (k * rad + y) * rad + x; if (!restore) *q = *p; else *p = mix(*q, *p, corner(r, rad, px, py) * 256); }
 }
 void line(surf *s, float x0, float y0, float x1, float y1, float w, u32 c) {
     float dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy, h = w / 2; int m = (int)w + 2;

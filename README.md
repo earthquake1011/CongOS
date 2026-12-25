@@ -4,17 +4,17 @@ A small, fast operating system for x86-64 laptops, written from scratch: its own
 
 The kernel is not Linux and contains no Linux code. It implements the Linux system call interface, so that existing Linux programs can run on it.
 
-**Status: early test version.** It runs in a virtual machine and has not been tried on real hardware yet. Files live in memory and are lost at shutdown. Sleep, the browser, Wi-Fi, sound and GPU acceleration are not implemented.
+**Status: early test version.** It runs in a virtual machine and has not been tried on real hardware yet. Files are saved on CongFS, a crash-safe file system kept in one image file. Sleep, the browser, Wi-Fi, sound and GPU acceleration are not implemented.
 
 ## Try it
 
 On Linux with Docker and KVM:
 
-    docker run --rm --device /dev/kvm -p 127.0.0.1:6080:6080 -p 127.0.0.1:5700:5700 hmc1011/congos
+    docker run --rm --device /dev/kvm -v congos-data:/data -p 127.0.0.1:6080:6080 -p 127.0.0.1:5700:5700 hmc1011/congos
 
 Then open http://localhost:6080. From a checkout, `docker compose up --build` does the same.
 
-Shortcuts: Super opens the menu, Super+Enter a terminal, Super+E files, Super+Space switches Vietnamese Telex input.
+Shortcuts: Super opens the menu, Super+Enter a terminal, Super+E files, Super+S search, Super+Space switches Vietnamese Telex input.
 
 ## Build and test
 
@@ -24,6 +24,9 @@ Only Docker is needed to build; the tests also need QEMU, OVMF and KVM on the ho
     tools/test.sh                    # self-test on 1, 2 and 12 CPUs
     tools/vmrun.sh 'ls /; free'      # run commands in a headless VM
     tools/gui.py shot:desktop        # take a screenshot
+    tools/crash.py                   # power-failure test of the file system
+    tools/ext4test.py                # checks that nothing outside the image file is ever written
+    tools/fsck.py IMAGE -l           # independent CongFS checker
 
 ## Layout
 

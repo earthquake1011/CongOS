@@ -6,14 +6,14 @@ typedef struct { u32 type; s32 a, b, c, d, e; char s[232]; } msg;
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
 enum { K_ESC = 1, K_BS = 14, K_TAB = 15, K_ENTER = 28, K_SPACE = 57, K_F1 = 59, K_F4 = 62, K_F5 = 63, K_KPENTER = 96, K_HOME = 102, K_UP, K_PGUP, K_LEFT, K_RIGHT, K_END, K_DOWN, K_PGDN, K_INS, K_DEL };
 typedef struct {
-    int fd; surf s; rect dirty; bool focused; void *map; u64 maplen; char title[64];
+    int fd; surf s; rect dirty; bool focused; void *map; u64 maplen; char title[64]; const char *icon;
     void (*key)(int code, int mods, int ch); void (*mouse)(int x, int y, int buttons, int changed, int wheel); void (*resized)(void); void (*closed)(void); void (*draw)(void); void (*focus)(bool);
 } window;
 extern window win;
 bool win_open(const char *title, int w, int h); void win_title(const char *t); void win_damage(rect r); void win_redraw(void);
 void win_flush(void);                                               // draw if win_redraw was called, then push damage to the desktop
 bool win_dispatch(void);                                            // handle pending messages; false when the desktop went away
-void win_loop(void); int desk_connect(void); int desk_send(int fd, const msg *m, int passfd);
+_Noreturn void win_loop(void); int desk_connect(void); int desk_send(int fd, const msg *m, int passfd);
 void clip_set(const char *s, u64 n); char *clip_get(void); int launch(char *const *argv); void conf_get(const char *key, char *out, int cap); void conf_set(const char *key, const char *val);
 bool open_path(const char *path);                                   // open a file or folder with the right application
 // Shared look
@@ -26,6 +26,12 @@ bool open_path(const char *path);                                   // open a fi
 #define C_DIM 0xff98a1b2
 #define C_ACC 0xff4c8dff
 #define C_RED 0xffe5534b
-void icon_draw(surf *s, int x, int y, int size, const char *name);  // folder file image text term gear edit home power moon globe
+void icon_draw(surf *s, int x, int y, int size, const char *name);  // folder file image text term gear edit power globe drive desktop search
 bool button(rect r, const char *label, bool primary, bool hover);
 const char *file_icon(const char *name, u32 mode); void fmt_size(char *b, int n, u64 v);
+void path_show(const char *path, char *out, int cap);               // /D/x -> D: > x
+void disk_usage(u64 *total, u64 *avail);
+// Search index
+typedef struct { u32 name, fold, parent, mode, mtime; u64 size; } sent;   // offsets into the two string pools
+extern sent *six; extern int nsix; extern char *snames, *sfold;
+void index_refresh(void); int fold(const char *in, char *out, int cap); void index_path(int i, char *out, int cap); int match_score(const char *folded, char *const *words, int nw);

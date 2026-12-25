@@ -9,4 +9,7 @@ services:
     environment: { CONGOS_MEM: 2G, CONGOS_CPUS: "4" }
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    volumes: ["congos-data:/data"]       # your files; docker compose down -v erases them
     init: true
+volumes:
+  congos-data:

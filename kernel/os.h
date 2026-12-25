@@ -35,6 +35,7 @@ struct nops {                                                       // file syst
 struct node {
     u32 mode, refs, nlink; u64 ino, size, mtime; struct node *parent, *child, *next; char *name;
     void **pages; u64 npages; char *link; const struct fops *fops; const struct nops *nops; void *priv; u32 rdev; bool unlinked, loaded;
+    bool sys, vol, indirty, smap, counted; u32 did, nx; struct cfs_ext *x; u64 *dbits, dcap; struct node *dnext;   // persistence, see congfs.c: sys = from the boot image, vol = memory only
 };
 enum { O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0100, O_EXCL = 0200, O_NOCTTY = 0400, O_TRUNC = 01000, O_APPEND = 02000, O_NONBLOCK = 04000, O_DIRECTORY = 0200000, O_NOFOLLOW = 0400000, O_CLOEXEC = 02000000, O_PATH = 010000000 };
 struct file { int refs; u32 flags; struct node *node; const struct fops *ops; void *priv; s64 pos; };
@@ -48,7 +49,9 @@ struct node *path_parent(struct node *base, const char *path, char *last);
 int node_path(struct node *, char *buf, int cap);
 void *node_page(struct node *, u64 idx, bool create);
 s64 node_read(struct node *, void *, u64 n, u64 off); s64 node_write(struct node *, const void *, u64 n, u64 off);
-void node_truncate(struct node *, u64 size);
+void node_truncate(struct node *, u64 size); bool node_setpage(struct node *, u64 idx, void *page); void vfs_unlink(struct node *);
+void fs_dirty(struct node *); void fs_page_dirty(struct node *, u64 idx); void fs_adopt(struct node *); void fs_unlinked(struct node *); void fs_moved(struct node *); void fs_evict(struct node *);
+void fs_shrunk(struct node *, u64 blocks); int fs_load(struct node *, u64 idx); int fs_sync(void); void fs_throttle(void); void mem_balance(void); bool fs_room(struct node *, u64 idx); bool fs_names_left(struct node *dir); void fs_stat(u64 *total, u64 *avail); bool fs_mounted(void); extern u64 tree_gen;
 struct node *dev_add(const char *name, const struct fops *, void *priv);
 struct file *file_open(struct node *base, const char *path, u32 flags, u32 mode);
 struct file *file_new(const struct fops *, void *priv, u32 flags);

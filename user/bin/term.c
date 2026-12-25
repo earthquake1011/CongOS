@@ -5,7 +5,7 @@
 typedef struct { u32 ch, fg, bg; u8 at; } cell;                     // at: 1 bold 2 dim 4 underline 8 reverse 16 italic(shown plain) 32 wide-left 64 wide-right
 #define DFG 0xffd8dee9
 #define DBG 0xff14171d
-static cell *scr, *alt, *sb; static int sbn, sbh, view, cols, rows, cx, cy, sx, sy, top, bot, cw, ch, base, pid, mt; static cell pen = {' ', DFG, DBG, 0}, spen; static bool *dirty; static bool inalt, wrapn, cur = true, appcur, paste, mouse, mdrag, sgrm, autow = true, g0line, blinkon = true, insert; static int curstyle;
+static cell *scr, *alt, *sb; static int sbn, sbh, view, cols, rows, cx, cy, sx, sy, top, bot, cw, ch, base, pid, mt; static cell pen = {' ', DFG, DBG, 0}, spen; static bool *dirty; static bool inalt, wrapn, cur = true, appcur, paste, mouse, mdrag, sgrm, autow = true, g0line, insert; static int curstyle;
 static int selx0, sely0, selx1, sely1; static bool sel, selecting;
 static u32 pal(int i) { static const u32 b[16] = {0xff2a2f3a, 0xffe5655e, 0xff7fc46b, 0xffe2b659, 0xff5b9bf5, 0xffc07be0, 0xff4fbfc4, 0xffcfd6e2, 0xff6a7488, 0xffff8078, 0xff9be085, 0xffffd479, 0xff82b6ff, 0xffdb9cf7, 0xff74dfe3, 0xffffffff}; if (i < 16) return b[i]; if (i < 232) { i -= 16; int r = i / 36, g = i / 6 % 6, l = i % 6; return 0xff000000 | (r ? 55 + r * 40 : 0) << 16 | (g ? 55 + g * 40 : 0) << 8 | (l ? 55 + l * 40 : 0); } return 0xff000000 | (8 + (i - 232) * 10) * 0x10101; }
 static cell *at(int y) { return scr + y * cols; }
@@ -123,7 +123,7 @@ static void mousef(int x, int y, int btn, int chg, int wh) {
 }
 static void onfocus(bool f) { (void)f; dirty[cy] = true; }
 int main(int argc, char **argv) {
-    fonts_init(); cw = glyph_w(f_mono, FS, 'M'); ch = font_height(f_mono, FS); base = font_ascent(f_mono, FS); if (!win_open("Terminal", cw * 92 + 8, ch * 26 + 8)) return 1;
+    fonts_init(); cw = glyph_w(f_mono, FS, 'M'); ch = font_height(f_mono, FS); base = font_ascent(f_mono, FS); win.icon = "term"; if (!win_open("Terminal", cw * 92 + 8, ch * 26 + 8)) return 1;
     mt = open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC, 0); int id = 0, z = 0; ioctl(mt, 0x80045430, &id); ioctl(mt, 0x40045431, &z); layout();
     if (!(pid = fork())) { setsid(); char p[32]; snprintf(p, 32, "/dev/pts/%d", id); int s = open(p, O_RDWR, 0); ioctl(s, 0x540e, 0); for (int i = 0; i < 3; i++) dup2(s, i); if (s > 2) close(s); setenv("TERM", "xterm-256color"); setenv("COLORTERM", "truecolor"); char *sh[] = {"/bin/sh", 0}; int e = execvp(argc > 1 ? argv[1] : sh[0], argc > 1 ? argv + 1 : sh); dprintf(2, "%s: %s\n", argc > 1 ? argv[1] : sh[0], strerr(e)); exit(127); }
     fcntl(mt, 4, O_NONBLOCK); win.key = key; win.mouse = mousef; win.resized = layout; win.draw = full; win.focus = onfocus; static u8 b[65536];

@@ -75,8 +75,8 @@ static s64 sys_make(int dfd, const char *up, u32 mode, const char *link) {
     PATH(p, up); char last[256]; s64 e; struct node *b = base_of(dfd, p, &e); if (!b) return e;
     struct node *d = path_parent(b, p, last); if (IS_ERR(d)) return (s64)d;
     struct node *o = !strcmp(last, ".") || !strcmp(last, "..") ? d : node_find(d, last); if (o) { if (o != d) node_put(o); node_put(d); return -EEXIST; }
-    if (d->nops) { node_put(d); return -EROFS; }
-    struct node *n = node_new(d, last, mode); if (link) { n->link = kmalloc(strlen(link) + 1); strlcpy(n->link, link, strlen(link) + 1); }
+    if (d->nops || !fs_names_left(d)) { bool r = d->nops; node_put(d); return r ? -EROFS : -ENOSPC; }
+    struct node *n = node_new(d, last, mode); if (link) { n->link = kmalloc(strlen(link) + 1); strlcpy(n->link, link, strlen(link) + 1); fs_dirty(n); }
     node_put(n); node_put(d); return 0;
 }
 static s64 sys_unlink(int dfd, const char *up, bool dir) {
@@ -194,6 +194,7 @@ static u64 thread_time(void) { return PROC->utime + now_ns() - PROC->start; }
 static s64 sys_clock(int id, u64 *t) { U(t, 16, true); ns_ts(id == 0 || id == 5 ? wall_ns() : id == 2 || id == 3 ? thread_time() : now_ns(), t); return 0; }
 
 static s64 sys(struct regs *r) {
+    mem_balance();
     u64 a = r->rdi, b = r->rsi, c = r->rdx, d = r->r10, e = r->r8, f = r->r9; struct proc *p = PROC; struct thread *t = cur; s64 x;
     switch (r->rax) {
     case 0: { struct file *q = fd_get(a); return rw(q, (void *)b, c, q ? &q->pos : 0, false); }
@@ -266,10 +267,11 @@ static s64 sys(struct regs *r) {
     case 234: { struct thread *o = find_thread(b); if (!o) return -ESRCH; if (c) sig_send_thread(o, c); return 0; }
     case 63: return sys_uname((void *)a);
     case 72: return sys_fcntl(a, b, c);
-    case 73: case 74: case 75: case 162: case 277: case 306: case 221: return 0;
+    case 74: case 75: case 162: case 277: case 306: return fs_sync();
+    case 73: case 221: return 0;
     case 76: { PATH(s, a); struct node *n = path_lookup(p->cwd, s, true); if (IS_ERR(n)) return (s64)n; node_truncate(n, b); node_put(n); return 0; }
     case 77: { struct file *q = fd_get(a); if (!q) return -EBADF; if (!q->node || (q->node->mode & S_MT) != S_REG) return -EINVAL; node_truncate(q->node, b); return 0; }
-    case 285: { struct file *q = fd_get(a); if (!q || !q->node) return -EBADF; if (!b && q->node->size < c + d) q->node->size = c + d; return 0; }
+    case 285: { struct file *q = fd_get(a); if (!q || !q->node) return -EBADF; if (!b && q->node->size < c + d) { q->node->size = c + d; fs_dirty(q->node); } return 0; }
     case 217: return sys_getdents(fd_get(a), (void *)b, c);
     case 79: U(a, b, true); x = node_path(p->cwd, (void *)a, b); return x < 0 ? x : x + 1;
     case 80: { PATH(s, a); struct node *n = path_lookup(p->cwd, s, true); if (IS_ERR(n)) return (s64)n; if ((n->mode & S_MT) != S_DIR) { node_put(n); return -ENOTDIR; } node_put(p->cwd); p->cwd = n; return 0; }
@@ -287,8 +289,8 @@ static s64 sys(struct regs *r) {
     case 89: return sys_readlink(-100, (void *)a, (void *)b, c);
     case 267: return sys_readlink(a, (void *)b, (void *)c, d);
     case 90: c = b; b = a; a = -100; // fallthrough
-    case 268: { PATH(s, b); struct node *n = base_of(a, s, &x); if (!n) return x; n = path_lookup(n, s, true); if (IS_ERR(n)) return (s64)n; n->mode = (n->mode & S_MT) | (c & 07777); node_put(n); return 0; }
-    case 91: { struct file *q = fd_get(a); if (!q) return -EBADF; if (q->node) q->node->mode = (q->node->mode & S_MT) | (b & 07777); return 0; }
+    case 268: { PATH(s, b); struct node *n = base_of(a, s, &x); if (!n) return x; n = path_lookup(n, s, true); if (IS_ERR(n)) return (s64)n; fs_adopt(n); n->mode = (n->mode & S_MT) | (c & 07777); fs_dirty(n); node_put(n); return 0; }
+    case 91: { struct file *q = fd_get(a); if (!q) return -EBADF; if (q->node) { fs_adopt(q->node); q->node->mode = (q->node->mode & S_MT) | (b & 07777); fs_dirty(q->node); } return 0; }
     case 92: case 93: case 94: case 260: case 280: case 105: case 106: case 113: case 114: case 116: case 117: case 119: return 0;   // single-user system
     case 95: x = p->umask; p->umask = a & 0777; return x;
     case 96: if (a) { U(a, 16, true); u64 w = wall_ns(); ((u64 *)a)[0] = w / 1000000000; ((u64 *)a)[1] = w % 1000000000 / 1000; } return 0;
@@ -306,7 +308,7 @@ static s64 sys(struct regs *r) {
     case 121: { struct proc *q = a ? proc_find(a) : p; return q ? q->pgid : -ESRCH; }
     case 124: { struct proc *q = a ? proc_find(a) : p; return q ? q->sid : -ESRCH; }
     case 112: if (p->pgid == p->pid) return -EPERM; p->sid = p->pgid = p->pid; p->tty = 0; return p->pid;
-    case 137: case 138: if (r->rax == 137) { U(b, 120, true); } else U(b, 120, true); { u64 *v = (void *)b; memset(v, 0, 120); v[0] = 0x858458f6; v[1] = 4096; v[2] = mem_total >> 12; v[3] = v[4] = mem_free >> 12; v[8] = 255; } return 0;
+    case 137: case 138: if (r->rax == 137) { U(b, 120, true); } else U(b, 120, true); { u64 *v = (void *)b; memset(v, 0, 120); v[0] = 0x858458f6; v[1] = 4096; fs_stat(&v[2], &v[3]); if (!v[2]) { v[2] = mem_total >> 12; v[3] = mem_free >> 12; } v[4] = v[3]; v[8] = 255; } return 0;
     case 140: return 20;
     case 141: case 142: case 144: case 203: return 0;
     case 143: U(b, 4, true); *(int *)b = 0; return 0;
@@ -314,7 +316,7 @@ static s64 sys(struct regs *r) {
     case 204: { u64 n = MIN(b, 128); U(c, n, true); memset((void *)c, 0, n); for (u32 i = 0; i < ncpu && i < n * 8; i++) ((u8 *)c)[i / 8] |= 1 << (i & 7); return MIN(n, 8); }
     case 157: if (a == 15) { U(b, 1, false); char s[16]; user_str((void *)b, s, 16); s[15] = 0; strlcpy(t->name, s, 16); } if (a == 16) { U(b, 16, true); memcpy((void *)b, t->name, 16); } return a == 15 || a == 16 || a == 1 || a == 38 || a == 4 ? 0 : a == 3 ? 1 : -EINVAL;
     case 158: if (a == 0x1002) { if (b >= USER_TOP) return -EPERM; wrmsr(0xc0000100, b); return 0; } if (a == 0x1001) { wrmsr(0xc0000102, b); return 0; } if (a == 0x1003) { U(b, 8, true); *(u64 *)b = rdmsr(0xc0000100); return 0; } return -EINVAL;
-    case 169: if (c == 0x4321fedc) power_off(); if (c == 0x1234567) power_reset(); if (c == 0xd000fce2) return power_sleep(); return 0;
+    case 169: if (c == 0x4321fedc || c == 0x1234567) fs_sync(); if (c == 0x4321fedc) power_off(); if (c == 0x1234567) power_reset(); if (c == 0xd000fce2) return power_sleep(); return 0;
     case 202: return do_futex((void *)a, b, c, d, (void *)e, f);
     case 218: t->clear_tid = a; return t->tid;
     case 273: t->robust = a; return 0;

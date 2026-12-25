@@ -9,14 +9,15 @@ struct node *node_new(struct node *dir, const char *name, u32 mode) {
     struct node *n = kzalloc(sizeof *n); size_t l = strlen(name) + 1;
     n->name = kmalloc(l); memcpy(n->name, name, l);
     n->mode = mode; n->ino = next_ino++; n->nlink = 1; n->mtime = wall_ns(); n->refs = 1;
-    if (dir) { n->parent = dir; n->next = dir->child; dir->child = n; n->refs++; dir->mtime = n->mtime; }   // the tree holds one reference
+    if (dir) { n->parent = dir; n->next = dir->child; dir->child = n; n->refs++; dir->mtime = n->mtime; n->vol = dir->vol; fs_dirty(n); }   // the tree holds one reference
     return n;                                                       // the caller holds another
 }
 void node_get(struct node *n) { n->refs++; }
 void node_put(struct node *n) {
     if (--n->refs) return;
     if (n->nops && n->nops->evict) n->nops->evict(n);
-    node_truncate(n, 0); kfree(n->pages); kfree(n->link); kfree(n->name); kfree(n);
+    for (u64 i = 0; i < n->npages; i++) if (n->pages[i]) page_unref(V2P(n->pages[i]));
+    fs_evict(n); kfree(n->pages); kfree(n->link); kfree(n->name); kfree(n);
 }
 static void detach(struct node *n) { for (struct node **p = &n->parent->child; *p; p = &(*p)->next) if (*p == n) { *p = n->next; break; } }
 struct node *node_find(struct node *d, const char *name) {
@@ -55,42 +56,51 @@ int node_path(struct node *n, char *b, int cap) {
     int l = sizeof t - 1 - o; if (l + 1 > cap) return -ERANGE;
     memcpy(b, t + o, l + 1); return l;
 }
-void *node_page(struct node *n, u64 i, bool create) {
+static bool grow(struct node *n, u64 i) {
+    if (i < n->npages) return true;
+    u64 c = MAX(MAX(i + 1, n->npages * 2), 4); void **p = kzalloc(c * 8); if (!p) return false;
+    memcpy(p, n->pages, n->npages * 8); kfree(n->pages); n->pages = p; n->npages = c; return true;
+}
+bool node_setpage(struct node *n, u64 i, void *p) { if (!grow(n, i) || n->pages[i]) return false; n->pages[i] = p; return true; }
+void *node_page(struct node *n, u64 i, bool create) {               // may sleep when the page has to come from disk
     if (i < n->npages && n->pages[i]) return n->pages[i];
     if (!create && i >= ALIGN_UP(n->size, PAGE) >> 12) return 0;
-    if (i >= n->npages) {
-        u64 c = MAX(MAX(i + 1, n->npages * 2), 4); void **p = kzalloc(c * 8); if (!p) return 0;
-        memcpy(p, n->pages, n->npages * 8); kfree(n->pages); n->pages = p; n->npages = c;
-    }
+    node_get(n); mem_balance(); if (n->refs == 1) { node_put(n); return 0; } n->refs--; if (i < n->npages && n->pages[i]) return n->pages[i];
+    if (n->nx) { node_get(n); int r = fs_load(n, i); bool gone = n->refs == 1; if (r || gone) { node_put(n); return 0; } n->refs--; if (i < n->npages && n->pages[i]) return n->pages[i]; }
     void *p = page_zalloc(0); if (!p) return 0;
     if (n->nops && n->nops->readpage && n->nops->readpage(n, i, p)) { page_free(p, 0); return 0; }
-    return n->pages[i] = p;
+    if (!node_setpage(n, i, p)) { page_free(p, 0); return i < n->npages ? n->pages[i] : 0; }
+    return p;
 }
+// Copying to or from user memory can fault and sleep, so the page is held meanwhile.
 s64 node_read(struct node *n, void *b, u64 len, u64 off) {
     if (off >= n->size) return 0;
     len = MIN(len, n->size - off); u64 done = 0;
     while (done < len) {
         u64 o = off & 0xfff, c = MIN(PAGE - o, len - done); void *p = node_page(n, off >> 12, false);
         if (!p) return done ? (s64)done : -EIO;
-        memcpy((u8 *)b + done, (u8 *)p + o, c); done += c; off += c;
+        page_ref(V2P(p)); memcpy((u8 *)b + done, (u8 *)p + o, c); page_unref(V2P(p)); done += c; off += c;
     }
     return done;
 }
 s64 node_write(struct node *n, const void *b, u64 len, u64 off) {
     if (n->nops && n->nops->readpage && !n->nops->writepage) return -EROFS;
-    u64 done = 0;
+    u64 done = 0; if (len) fs_adopt(n);
     while (done < len) {
-        u64 o = off & 0xfff, c = MIN(PAGE - o, len - done); void *p = node_page(n, off >> 12, true);
+        u64 i = off >> 12, o = off & 0xfff, c = MIN(PAGE - o, len - done); void *p = 0; mem_balance(); if (!fs_room(n, i)) break;
+        if (c == PAGE && !(i < n->npages && n->pages[i]) && !n->nops) { p = page_alloc(0); if (!p) break; memset(p, 0, PAGE); if (!node_setpage(n, i, p)) { page_free(p, 0); p = 0; } }   // no need to read what is about to be replaced
+        if (!p) p = node_page(n, i, true);
         if (!p) break;
-        memcpy((u8 *)p + o, (const u8 *)b + done, c); done += c; off += c; if (off > n->size) n->size = off;
-        if (n->nops && n->nops->writepage && n->nops->writepage(n, (off - 1) >> 12, p)) return -EIO;
+        page_ref(V2P(p)); memcpy((u8 *)p + o, (const u8 *)b + done, c); page_unref(V2P(p)); done += c; off += c; if (off > n->size) n->size = off;
+        fs_page_dirty(n, i);
     }
-    n->mtime = wall_ns(); return done || !len ? (s64)done : -ENOSPC;
+    n->mtime = wall_ns(); fs_dirty(n); fs_throttle(); return done || !len ? (s64)done : -ENOSPC;
 }
 void node_truncate(struct node *n, u64 size) {
-    for (u64 i = ALIGN_UP(size, PAGE) >> 12; i < n->npages; i++) if (n->pages[i]) { page_unref(V2P(n->pages[i])); n->pages[i] = 0; }
-    if (size < n->size && size & 0xfff && size >> 12 < n->npages && n->pages[size >> 12]) memset((u8 *)n->pages[size >> 12] + (size & 0xfff), 0, PAGE - (size & 0xfff));
-    n->size = size;
+    fs_adopt(n); if (size < n->size && size & 0xfff) { void *p = node_page(n, size >> 12, false); if (p) { memset((u8 *)p + (size & 0xfff), 0, PAGE - (size & 0xfff)); fs_page_dirty(n, size >> 12); } }
+    u64 keep = ALIGN_UP(size, PAGE) >> 12; for (u64 i = keep; i < n->npages; i++) if (n->pages[i]) { page_unref(V2P(n->pages[i])); n->pages[i] = 0; }
+    if (size < n->size) fs_shrunk(n, keep);
+    n->size = size; n->mtime = wall_ns(); fs_dirty(n);
 }
 static s64 reg_read(struct file *f, void *b, u64 n, s64 *pos) { s64 r = node_read(f->node, b, n, *pos); if (r > 0) *pos += r; return r; }
 static s64 reg_write(struct file *f, const void *b, u64 n, s64 *pos) { if (f->flags & O_APPEND) *pos = f->node->size; s64 r = node_write(f->node, b, n, *pos); if (r > 0) *pos += r; return r; }
@@ -113,7 +123,7 @@ struct file *file_open(struct node *base, const char *path, u32 fl, u32 mode) {
     struct node *n = path_lookup(base, path, !(fl & O_NOFOLLOW));
     if (n == ERR(ENOENT) && fl & O_CREAT) {
         char last[256]; struct node *d = path_parent(base, path, last); if (IS_ERR(d)) return (void *)d;
-        n = d->nops ? ERR(EROFS) : node_new(d, last, S_REG | (mode & 07777)); node_put(d);
+        n = d->nops ? ERR(EROFS) : !fs_names_left(d) ? ERR(ENOSPC) : node_new(d, last, S_REG | (mode & 07777)); node_put(d);
     } else if (!IS_ERR(n) && (fl & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) { node_put(n); return ERR(EEXIST); }
     if (IS_ERR(n)) return (void *)n;
     u32 t = n->mode & S_MT; int e = 0;
@@ -206,6 +216,7 @@ static struct node *mkdirs(const char *path) {
     if (s && s != up) { *s = 0; d = mkdirs(up); } else d = root;
     return node_new(d, s ? s + 1 : up, S_DIR | 0755);
 }
+static void mark(struct node *n, bool sys) { if (sys) n->sys = true; else n->vol = true; for (struct node *c = n->child; c; c = c->next) mark(c, sys); }   // everything unpacked so far belongs to the boot image
 void vfs_init(void *tar, u64 size) {
     root = node_new(0, "", S_DIR | 0755);
     for (u8 *h = tar; h + 512 <= (u8 *)tar + size && *h;) {         // unpack the ustar image; page-aligned contents would allow sharing later
@@ -223,13 +234,34 @@ void vfs_init(void *tar, u64 size) {
         }
         h += 512 + ALIGN_UP(len, 512);
     }
-    static const char *dirs[] = {"dev", "tmp", "proc", "root", "home", "run", "dev/shm", "dev/pts", "dev/input"};
+    static const char *dirs[] = {"dev", "tmp", "proc", "root", "home", "run", "dev/shm", "dev/pts", "dev/input", "D", "E"};
     for (u32 i = 0; i < NELEM(dirs); i++) mkdirs(dirs[i]);
-    devdir = mkdirs("dev");
+    static const char *vol[] = {"dev", "tmp", "proc", "run"};
+    for (struct node *c = root->child; c; c = c->next) for (u32 i = 0; i < NELEM(vol); i++) if (!strcmp(c->name, vol[i])) mark(c, false);
+    mark(root, true); devdir = mkdirs("dev");
     dev_add("null", &null_ops, 0)->rdev = 0x103; dev_add("zero", &zero_ops, 0)->rdev = 0x105; dev_add("random", &rand_ops, 0); dev_add("urandom", &rand_ops, 0); dev_add("kmsg", &log_ops, 0);
 }
-void vfs_unlink(struct node *n) { detach(n); n->unlinked = true; n->nlink = 0; node_put(n); }
+void vfs_unlink(struct node *n) { detach(n); n->unlinked = true; n->nlink = 0; n->parent->mtime = wall_ns(); fs_unlinked(n); n->vol = true; node_put(n); }
 void vfs_attach(struct node *n, struct node *dir, const char *name) {
-    size_t l = strlen(name) + 1; char *s = kmalloc(l); memcpy(s, name, l); kfree(n->name); n->name = s; n->parent = dir; n->next = dir->child; dir->child = n;
+    size_t l = strlen(name) + 1; char *s = kmalloc(l); memcpy(s, name, l); kfree(n->name); n->name = s; n->parent = dir; n->next = dir->child; dir->child = n; dir->mtime = wall_ns(); fs_moved(n);
 }
-void vfs_detach(struct node *n) { detach(n); }
+void vfs_detach(struct node *n) { detach(n); n->parent->mtime = wall_ns(); }
+
+// /dev/tree: a snapshot of every name in the file system, for instant search. Records: u32 id, u32 parent, u32 mode, u32 mtime, u64 size, u8 length, name.
+struct snapshot { u8 *p; u64 n, cap; int order; };
+static bool emit(struct snapshot *s, struct node *n, u32 parent) {
+    u32 l = MIN(strlen(n->name), 255); if (s->n + 25 + l > s->cap) { u8 *q = page_alloc(s->order + 1); if (!q) return false; memcpy(q, s->p, s->n); page_free(s->p, s->order); s->p = q; s->order++; s->cap = PAGE << s->order; }
+    u8 *b = s->p + s->n; u32 h[4] = {n->ino, parent, n->mode, n->mtime / 1000000000}; memcpy(b, h, 16); memcpy(b + 16, &n->size, 8); b[24] = l; memcpy(b + 25, n->name, l); s->n += 25 + l; 
+    for (struct node *c = n->child; c; c = c->next) if (!(n == root && (!strcmp(c->name, "dev") || !strcmp(c->name, "proc") || !strcmp(c->name, "run"))) && !emit(s, c, n->ino)) return false;
+    return true;
+}
+static int tree_open(struct file *f) { struct snapshot *s = kzalloc(sizeof *s); s->order = 4; s->p = page_alloc(4); s->cap = PAGE << 4; f->priv = s; emit(s, root, 0); return 0; }
+static void tree_release(struct file *f) { struct snapshot *s = f->priv; page_free(s->p, s->order); kfree(s); }
+static s64 tree_read(struct file *f, void *b, u64 n, s64 *pos) { struct snapshot *s = f->priv; if (*pos < 0 || (u64)*pos >= s->n) return 0; n = MIN(n, s->n - *pos); memcpy(b, s->p + *pos, n); *pos += n; return n; }
+static const struct fops tree_ops = {.open = tree_open, .release = tree_release, .read = tree_read};
+static s64 gen_read(struct file *f, void *b, u64 n, s64 *pos) { if (n < 8) return -EINVAL; memcpy(b, &tree_gen, 8); return 8; }
+static const struct fops gen_ops = {.read = gen_read};
+const char *fs_name(void);
+static s64 di_read(struct file *f, void *b, u64 n, s64 *pos) { const char *s = fs_name(); u64 l = strlen(s); if (*pos) return 0; n = MIN(n, l); memcpy(b, s, n); *pos = 1; return n; }
+static const struct fops di_ops = {.read = di_read};
+void tree_init(void) { dev_add("diskinfo", &di_ops, 0); dev_add("tree", &tree_ops, 0); dev_add("treegen", &gen_ops, 0); }

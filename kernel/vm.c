@@ -112,7 +112,7 @@ int vm_protect(struct mm *m, u64 s, u64 len, u32 prot) {
         for (u64 a = v->start; (p = next_pte(m->cr3, &a, v->end)); a += PAGE) {
             touched = true;                                         // writes re-fault, which sorts out copy on write
             if (!v->prot) { *p = (*p & ~(PTE_U | PTE_W)); continue; }
-            bool w = v->prot & PROT_WRITE && ((v->flags & MAP_SHARED) || v->phys);
+            bool w = v->prot & PROT_WRITE && ((v->flags & MAP_SHARED && *p & PTE_W) || v->phys);
             *p = (*p & (PTE_ADDR | PTE_WT | PTE_CD | 1 << 7)) | pte_flags(v, w);
         }
     }
@@ -164,6 +164,7 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
     if (*p & PTE_P) {
         if (!write || *p & PTE_W) { *p |= PTE_U; invlpg(a); return true; }          // another CPU got here first
         u64 pa = *p & PTE_ADDR;
+        if (v->flags & MAP_SHARED && v->node) { fs_adopt(v->node); v->node->smap = true; fs_page_dirty(v->node, (v->off + a - v->start) >> 12); }
         if (v->flags & MAP_SHARED || (pa != zero_pa && page_refs(pa) == 1)) { *p = pa | pte_flags(v, true); invlpg(a); return true; }
         void *n = page_alloc(0); if (!n) return false;
         if (pa == zero_pa) memset(n, 0, PAGE); else memcpy(n, P2V(pa), PAGE);
@@ -171,18 +172,22 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
         page_unref(pa); return true;
     }
     if (v->node) {
-        u64 idx = (v->off + a - v->start) >> 12;
-        void *pg = node_page(v->node, idx, false); if (!pg) return false;
+        u64 idx = (v->off + a - v->start) >> 12; struct node *nd = v->node;
+        if (nd->nx && !(idx < nd->npages && nd->pages[idx])) {       // must come from disk: this sleeps, so look everything up again afterwards
+            node_get(nd); void *got = node_page(nd, idx, false); node_put(nd); m->hint = 0; return got ? vm_fault(m, addr, write, exec) : false;
+        }
+        void *pg = node_page(nd, idx, false); if (!pg) return false;
         if (write && !(v->flags & MAP_SHARED)) {
             void *n = page_alloc(0); if (!n) return false;
             memcpy(n, pg, PAGE); *p = V2P(n) | pte_flags(v, true); return true;
         }
-        bool w = v->flags & MAP_SHARED && v->prot & PROT_WRITE;
+        bool w = write && v->flags & MAP_SHARED;                    // later writes fault once more, which marks the page dirty
+        if (w) { fs_adopt(nd); nd->smap = true; fs_page_dirty(nd, idx); }
         page_ref(V2P(pg)); *p = V2P(pg) | pte_flags(v, w);
         for (u64 i = 1, b = a + PAGE; i < 16 && b < v->end && (b >> 12 & 511); i++, b += PAGE) {   // map cached neighbours too
             if (idx + i >= v->node->npages || !v->node->pages[idx + i]) break;
             if (p[i] & PTE_P) continue;
-            u64 pa = V2P(v->node->pages[idx + i]); page_ref(pa); p[i] = pa | pte_flags(v, w);
+            u64 pa = V2P(v->node->pages[idx + i]); page_ref(pa); p[i] = pa | pte_flags(v, false);
         }
         return true;
     }
@@ -190,8 +195,12 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
     void *n = page_zalloc(0); if (!n) return false;
     *p = V2P(n) | pte_flags(v, true); return true;
 }
+void vm_wrprotect(struct node *n) {                                  // so that writes after this point mark their pages dirty again
+    for (struct proc *q = procs; q; q = q->next) if (q->mm) { bool hit = false; for (struct vma *v = q->mm->vmas; v; v = v->next) if (v->node == n && v->flags & MAP_SHARED) { u64 *p; for (u64 a = v->start; (p = next_pte(q->mm->cr3, &a, v->end)); a += PAGE) if (*p & PTE_W) { *p &= ~PTE_W; hit = true; } } if (hit) { flush(q->mm); if (read_cr3() != q->mm->cr3) tlb_shootdown(q->mm->cr3); } }
+}
 bool page_fault(struct regs *r, u64 addr) {
-    if (!cur || !PROC || addr >= USER_TOP) return false;
+    if (!cur || !PROC || !PROC->mm || addr >= USER_TOP) return false;
+    if (r->cs & 3) mem_balance();                                   // only where nothing in the kernel is half done
     if (vm_fault(PROC->mm, addr, r->err & 2, r->err & 16)) return true;
     if (r->cs & 3) return false;
     kprintf("%s[%d]: bad address %lx in a system call, rip %lx\n", PROC->name, PROC->pid, addr, r->rip);
