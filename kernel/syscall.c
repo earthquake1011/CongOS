@@ -186,6 +186,12 @@ static s64 sys_recvmsg(struct file *f, struct msghdr *um, int fl) {
     return r;
 }
 static s64 unix_path(void *a, u32 len, char *out) { U(a, len, false); if (len < 4 || *(u16 *)a != 1) return -EINVAL; u32 l = MIN(len - 2, 107); memcpy(out, (u8 *)a + 2, l); out[l] = 0; return 0; }
+static s64 sys_socket(int nr, struct regs *r);
+static s64 sys_mmsg(struct regs *r) {                               // recvmmsg and sendmmsg: several messages in one call. An error counts only when nothing went before it
+    bool in = r->rax == 299; u64 n = MIN((u32)r->rdx, 1024u), done = 0; u32 fl = r->r10; struct regs one = *r;
+    for (; done < n; done++) { u64 at = r->rsi + done * 64; if (!user_ok((void *)at, 64, true)) return done ? (s64)done : -EFAULT; one.rsi = at; one.rdx = (fl & ~0x10000u) | (in && done && fl & 0x10000 ? 0x40 : 0); s64 e = sys_socket(in ? 47 : 46, &one); if (e < 0) return done ? (s64)done : e; *(u32 *)(at + 56) = e; breathe(); }     // 0x10000: wait for the first only
+    return done;
+}
 static s64 sys_socket(int nr, struct regs *r) {
     u64 a = r->rdi, b = r->rsi, c = r->rdx, d = r->r10;
     if (nr == 41) return a == 1 ? us_create(b) : inet_syscall(nr, r, 0);
@@ -291,6 +297,7 @@ static s64 sys(struct regs *r) {
     case 186: return pid_num(t->tid);
     case 110: return pid_seen(p->parent);
     case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: case 288: return sys_socket(r->rax, r);
+    case 299: case 307: return sys_mmsg(r);
     case 56: return do_clone(r, a & ~0xffull, b, (void *)c, (void *)d, e, a & 0xff);
     case 57: return do_clone(r, 0, 0, 0, 0, 0, SIGCHLD);
     case 58: return do_clone(r, 0x4100, 0, 0, 0, 0, SIGCHLD);
