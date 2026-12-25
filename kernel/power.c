@@ -9,7 +9,7 @@ static void apply(void *a) { (void)a; u64 h = rdmsr(0xc0010015); wrmsr(0xc001001
 static s64 pw_read(struct file *f, void *b, u64 n, s64 *pos) {
     (void)f; char t[200]; u64 l = snprintf(t, sizeof t, "temperature %u\nmicrojoules %lu\nboost %d\npstate %u of %u\nmhz %u %u %u\n", celsius(), (rdmsr(0xc001029b) & 0xffffffff) * 1000000 >> (rdmsr(0xc0010299) >> 8 & 31), boost, want, slowest, mhz(0), mhz(1), mhz(2)), k = (u64)*pos < l ? MIN(n, l - *pos) : 0; memcpy(b, t + (k ? *pos : 0), k); *pos += k; return k; }
 static s64 pw_write(struct file *f, const void *b, u64 n, s64 *pos) {
-    (void)f; (void)pos; char t[16]; if (n < 1 || n > 15) return -EINVAL; memcpy(t, b, n); t[n] = 0; char *p = strchr(t, ' '); if (!p || p[1] < '0' || p[1] > '7') return -EINVAL; u32 v = p[1] - '0';
+    (void)f; (void)pos; char t[16]; if (n < 1 || n > 15) return -EINVAL; if (*(const char *)b == '\n') return n; memcpy(t, b, n); t[n] = 0; char *p = strchr(t, ' '); if (!p || p[1] < '0' || p[1] > '7') return -EINVAL; u32 v = p[1] - '0';
     if (!strncmp(t, "boost ", 6) && v < 2) boost = v; else if (!strncmp(t, "pstate ", 7) && v <= slowest) want = v; else return -EINVAL;
     for (u32 i = 0; i < ncpu; i++) if (cpus[i].online) { struct thread *w = thread_new("power", apply, 0); if (!w) return -ENOMEM; w->pin = i; thread_ready(w); } return n; }
 static const struct fops ops = {.read = pw_read, .write = pw_write};
