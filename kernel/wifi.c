@@ -1,6 +1,7 @@
 // MediaTek MT7921 Wi-Fi. Register layout, start sequence and message formats follow the mt76 driver:
 //   Copyright (C) 2020 MediaTek Inc., SPDX-License-Identifier: BSD-3-Clause-Clear, https://github.com/openwrt/mt76
-// Starts the chip with MediaTek's own firmware, listens for networks and joins one with WPA2 (AES). It polls and does not combine frames yet, so it is not fast.
+// Starts the chip with MediaTek's own firmware, listens for networks and joins one with WPA2 (AES). Frames travel in groups
+// (block acknowledgement) and are read in place, without copying them out of the chip's buffers first.
 // Transmit power is capped at 20 dBm, the general world-wide limit, on top of the factory limits in the chip.
 // Care for the chip: the firmware goes, unmodified, to the chip's RAM only. mcu() refuses every command that reaches the factory
 // calibration memory (eFuse), except the one that tells the firmware to use what is stored there. The firmware's thermal protection is switched on before anything else. A failure stops the chip; there is no retry loop.
@@ -10,6 +11,11 @@
 static volatile u32 *R;
 static u32 rr(u32 a) { return R[a / 4]; }
 static void wr(u32 a, u32 v) { R[a / 4] = v; }
+static struct waitq bell; static volatile bool rang; static bool bells;
+static void irq(void *a) { (void)a; R[0xd4204 / 4] = 0; rang = true; wake_all(&bell); }      // silent until the worker has emptied the rings
+static void rest(u64 ns) { u64 f = irq_save(); if (!rang) wait_on(&bell, now_ns() + ns); irq_restore(f); }
+#else
+static bool rang, bells = true, in_vm; static void rest(u64 ns) { sleep_ns(ns); }
 #endif
 #include "wpa.h"
 #define MS 1000000ul
@@ -39,20 +45,20 @@ static void tx_go(struct ring *q, u32 len) {
     struct desc *d = &q->d[q->at]; d->buf0 = V2P(q->buf + q->at % q->slots * SLOT); d->buf1 = 0; d->info = 0; __atomic_store_n(&d->ctrl, len << 16 | 1u << 30, __ATOMIC_RELEASE);
     q->at = (q->at + 1) % q->n; wr(q->reg + 8, q->at);
 }
-static u32 rx_take(struct ring *q, u8 *out) {                        // copies one received buffer out and hands it back to the chip; 0 when there is none
-    struct desc *d = &q->d[q->at]; u32 c = __atomic_load_n(&d->ctrl, __ATOMIC_ACQUIRE); if (!(c >> 31)) return 0;
-    u32 len = c >> 16 & 0x3fff; if (len > RXLEN) len = RXLEN; if (out) memcpy(out, q->buf + q->at * RXLEN, len); d->info = 0; __atomic_store_n(&d->ctrl, RXLEN << 16, __ATOMIC_RELEASE); wr(q->reg + 8, q->at); q->at = (q->at + 1) % q->n; return len ? len : 1;
-}
-
 // Commands to the chip's processor. The answer lands in reply[] (header included); returns its length, or 0 on failure.
 enum { C_ADDR = 1, C_START = 2, C_PATCH_ADDR = 5, C_PATCH_DONE = 7, C_LOCK = 0x10, C_CAPS = 0x8a, C_CONFIG = 0xca, C_EXT = 0xed, HDR = 36, X_TEMP = 0x2c };
 static u8 reply[RXLEN], seq; static u32 reply_len;
-static u8 frame[RXLEN]; static bool scan_done, channel_held; static u8 scanned;
+static bool scan_done, channel_held; static u8 scanned;
 static u32 rx_mine; static void network(const u8 *b, u32 len); static void sent(const u8 *b, u32 len);
 static bool take(struct ring *q, u8 s) {                             // handles what one ring holds; true once the answer to command s is in reply[]
-    u32 l; while ((l = rx_take(q, frame))) { if (l < 12) continue; u32 w = *(u32 *)frame, type = w >> 27; if (type == 7 && (w >> 16 & 15) == 1) type = 8;
-        if (type == 2 || type == 8) network(frame, l); else if (type == 6) sent(frame, l); else if (type == 7 && l > 32) { if (frame[30] & 4) { if (frame[28] == 0x27) channel_held = true; } else if (frame[28] == 0x0d) { scan_done = true; scanned = l > HDR + 4 ? frame[HDR + 4] : 0; } else if (s && frame[29] == s) { memcpy(reply, frame, l); reply_len = l; return true; } } }
-    return false;
+    bool found = false; u32 k = 0; for (; !found; k++) {
+        struct desc *d = &q->d[q->at]; u32 c = __atomic_load_n(&d->ctrl, __ATOMIC_ACQUIRE); if (!(c >> 31)) break;
+        const u8 *f = q->buf + q->at * RXLEN; u32 l = c >> 16 & 0x3fff, w = *(u32 *)f, type = w >> 27; if (l > RXLEN) l = RXLEN; if (type == 7 && (w >> 16 & 15) == 1) type = 8;
+        if (l < 12); else if (type == 2 || type == 8) network(f, l); else if (type == 6) sent(f, l);
+        else if (type == 7 && l > 32) { if (f[30] & 4) { if (f[28] == 0x27) channel_held = true; } else if (f[28] == 0x0d) { scan_done = true; scanned = l > HDR + 4 ? f[HDR + 4] : 0; } else if (s && f[29] == s) { memcpy(reply, f, l); reply_len = l; found = true; } }
+        d->info = 0; __atomic_store_n(&d->ctrl, RXLEN << 16, __ATOMIC_RELEASE); if (k % 16 == 15) wr(q->reg + 8, q->at); q->at = (q->at + 1) % q->n;
+    }
+    if (k % 16) wr(q->reg + 8, (q->at + q->n - 1) % q->n); return found;
 }
 static u32 mcu(u8 id, u8 ext, u8 query, const void *req, u32 n, bool answer) {
     static const u8 use_factory[4] = { 0, 1, 0, 0 };                 // read all calibration from the chip itself, nothing supplied by us
@@ -103,7 +109,7 @@ out: node_put(f); return ok;
 static bool dma_start(void) {
     step = "DMA stop"; clr(GLO, 1 | 4 | 1u << 15 | 1u << 28 | 1u << 27 | 1u << 21); if (!until(GLO, 2 | 8, 0, 100)) return false;
     clr(DMA + 0x2b0, 1 << 6); set(0xd6004, 1u << 28); clr(DMA + 0x100, 0x30); set(DMA + 0x100, 0x30);
-    step = "memory"; if (!ring(&tx0, 0x300, 256, false) || !ring(&cmd, 0x410, 256, false) || !ring(&load, 0x400, 128, false) || !ring(&ev0, 0x500, 8, true) || !ring(&ev1, 0x540, 64, true) || !ring(&data, 0x520, 256, true)) return false;
+    step = "memory"; if (!ring(&tx0, 0x300, 512, false) || !ring(&cmd, 0x410, 256, false) || !ring(&load, 0x400, 128, false) || !ring(&ev0, 0x500, 8, true) || !ring(&ev1, 0x540, 64, true) || !ring(&data, 0x520, 512, true)) return false;
     static const u16 rx[] = { 0, 2, 3, 4, 5 }, tx[] = { 0, 1, 2, 3, 4, 5, 6 }; u32 at = 0;
     for (int i = 0; i < 5; i++, at += 0x40) wr(DMA + 0x680 + rx[i] * 4, at << 16 | 4); for (int i = 0; i < 7; i++, at += 0x40) wr(DMA + 0x600 + tx[i] * 4, at << 16 | 4); wr(DMA + 0x640, 0x340u << 16 | 4); wr(DMA + 0x644, 0x380u << 16 | 4);
     wr(DMA + 0x20c, ~0u); wr(DMA + 0x2f0, 0); set(GLO, 1 << 6 | 1 << 12 | 1u << 30 | 1 << 28 | 3 << 4 | 1 << 11 | 1 << 13 | 1 << 15 | 1 << 21); set(GLO, 1 | 4); set(0x2120, 2);
@@ -132,16 +138,20 @@ static bool rsn_ok(const u8 *v, u32 k, bool *pmf) {                 // AES for s
 // Networks heard so far. Everything here comes from strangers over the air: check every length, never print control characters.
 struct bss { u8 id[6], ch, sec, gen, len; s8 dbm; u8 name[33]; bool ccmp, pmf, wmm, ht; u8 ampdu, mcs[2], rsn[66]; u16 htcap; }; static struct bss nets[64]; static int nnets;
 static struct bss ap; static bool joining, authorised, lost; static int auth_status, assoc_status, reason; static u16 aid;      // the network being joined
-static void manage(const u8 *f, u32 n); static void payload(u8 *eth, u32 n, const u32 *w, const u8 *pn);
+struct meta { u64 pn; u16 sn; u8 tid, kid, part; bool secret, one, qos; };
+static void manage(const u8 *f, u32 n); static void in_order(const struct meta *m, const u8 *eth, u32 n); static void move_on(u8 tid, u16 to);
+static u64 pn48(const u8 *p) { return p[0] | (u64)p[1] << 8 | (u64)p[2] << 16 | (u64)p[3] << 24 | (u64)p[4] << 32 | (u64)p[5] << 40; }
 static void network(const u8 *b, u32 len) {
-    if (len < 24) return; const u8 *pn = 0; const u32 *w = (const u32 *)b; u32 a = w[1], at = 24; int dbm = -128; if (a & (1u << 25 | 1u << 27 | 1u << 28) || w[2] & (1u << 23 | 1u << 24)) return;
-    if (a & 1 << 14) at += 16; if (a & 1 << 11) { pn = b + at; at += 16; } if (a & 1 << 12) at += 8;
+    if (len < 24) return; const u8 *pn = 0, *g4 = 0; const u32 *w = (const u32 *)b; u32 a = w[1], at = 24; int dbm = -128; if (a & (1u << 25 | 1u << 27 | 1u << 28) || w[2] & (1u << 23 | 1u << 24)) return;
+    if (a & 1 << 14) { g4 = b + at; at += 16; } if (a & 1 << 11) { pn = b + at; at += 16; } if (a & 1 << 12) at += 8;
     if (a & 1 << 13) { u32 r = at + 4; at += 8; if (a & 1 << 15) { r = at + 24; at += 72; } if (r + 4 > len) return; for (int i = 0; i < 2; i++) { int v = ((int)b[r + i] - 220) / 2; if (b[r + i] && v > dbm && v < 0) dbm = v; } }
-    at += (w[2] >> 14 & 3) * 2; if (at + 24 > len) return; const u8 *f = b + at;
-    if (w[2] & 1u << 13) { if (joining) payload((u8 *)f, len - at, w, pn); return; }                                               // the chip already turned it into an Ethernet frame
+    at += (w[2] >> 14 & 3) * 2; if (at + 20 > len) return; const u8 *f = b + at; if (g4 && g4 + 16 > b + len) return;
+    struct meta m = { .tid = w[2] >> 16 & 15, .kid = a >> 21 & 3, .part = w[4] & 3, .one = (w[3] >> 16 & 3) == 1, .secret = (a >> 16 & 31) && !(a & 3u << 23) }; if (m.secret) { if (!pn || pn + 16 > b + len) return; m.pn = pn48(pn); }
+    if (joining && !(w[2] & 1u << 13) && f[0] == 0x84 && !memcmp(f + 10, ap.id, 6)) { move_on(f[17] >> 4, (f[18] | f[19] << 8) >> 4); return; } if (at + 24 > len) return;      // the sender has given up on older frames
+    if (w[2] & 1u << 13) { if (joining) { if (g4) { m.qos = g4[0] & 0x80; m.sn = (g4[8] | g4[9] << 8) >> 4; } in_order(&m, f, len - at); } return; }                                               // the chip already turned it into an Ethernet frame
     if ((f[0] & 12) == 8) {                                          // data as sent over the air: only whole frames from the access point to us
         u32 h = f[0] & 0x80 ? 26 : 24; if (!joining || f[0] & 0x40 || (f[1] & 7) != 2 || f[22] & 15 || len - at < h + 8 || w[4] & 3 || memcmp(f + h, "\xaa\xaa\3\0\0\0", 6)) return;
-        static u8 e[RXLEN]; u32 n = len - at - h - 6; memcpy(e, f + 4, 6); memcpy(e + 6, f + 16, 6); memcpy(e + 12, f + h + 6, n); payload(e, n + 12, w, pn); return;
+        static u8 e[RXLEN]; u32 n = len - at - h - 6; memcpy(e, f + 4, 6); memcpy(e + 6, f + 16, 6); memcpy(e + 12, f + h + 6, n); m.qos = f[0] & 0x80; m.sn = (f[22] | f[23] << 8) >> 4; if (m.qos) m.tid = f[24] & 15; in_order(&m, e, n + 12); return;
     }
     if (joining && !memcmp(f + 4, mac, 6) && !memcmp(f + 10, ap.id, 6)) rx_mine++, manage(f, len - at);
     if (at + 36 > len) return; if (f[0] != 0x80 && f[0] != 0x50) return;      // beacons and probe responses
@@ -181,18 +191,18 @@ static bool scan(u8 round) {                                         // passive:
     for (u64 end = now_ns() + 15000 * MS; !scan_done; sleep_ns(MS)) { take(&ev0, 0); take(&ev1, 0); take(&data, 0); if (now_ns() > end) return false; } take(&data, 0); kprintf("wifi: round %u: %u channels, %d networks so far\n", round, scanned, nnets); return true;
 }
 // ---- joining a network
-enum { SLOTS = 64 };
-static u8 *txbuf; static bool busy[SLOTS]; static u32 dropped, tx_ok, tx_bad; static u8 rsn_ie[22] = { 48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0 };
+enum { SLOTS = 256 };
+static u8 *txbuf; static bool busy[SLOTS]; static u16 spare[SLOTS], nspare; static u32 dropped, tx_ok, tx_bad; static u8 rsn_ie[22] = { 48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0 };
 static bool tx_frame(const u8 *f, u32 n, bool manage, u8 queue, bool protect) {      // never waits: called from any thread. Frames are Ethernet, or 802.11 for management
-    int i = 0; while (i < SLOTS && busy[i]) i++; if (i == SLOTS || n > RXLEN - 64 || n < 14 || !txbuf) { dropped++; return false; }
+    if (!nspare || n > RXLEN - 64 || n < 14 || !txbuf) { dropped++; return false; } u32 i = spare[--nspare];
     u8 *b = txbuf + i * RXLEN; u32 *t = (u32 *)b, qos = ap.wmm ? 8 : 0; memset(b, 0, 64); memcpy(b + 64, f, n); busy[i] = true;
     t[0] = (n + 32) | (u32)(manage ? 0x10 : queue) << 25;
-    if (manage) { t[1] = 1u << 31 | 1 | 2 << 16 | 12 << 11; t[2] = 1u << 31 | 1 << 13 | f[0] >> 4; t[3] = 15 << 11 | 1 << 28; t[6] = 4; t[7] = 24 << 11; }      // lowest rate, both antennas
+    if (manage) { t[1] = 1u << 31 | 1 | 2 << 16 | 12 << 11; t[2] = 1u << 31 | 1 << 13 | f[0] >> 4; t[3] = 15 << 11 | 1 << 28; t[6] = 4; t[7] = 24 << 11; if (f[0] == 0xd0 && f[24] == 3 && !f[25]) t[5] = 1 << 14; }      // lowest rate, both antennas
     else { t[1] = 1u << 31 | 1 | (f[12] >= 6 ? 1 << 15 : 0); t[2] = 2 << 4 | qos; t[3] = 15 << 11 | (protect ? 2 : 0); t[7] = 2 << 20 | qos << 16; }
     *(u16 *)(b + 32) = i | 0x8000; *(u32 *)(b + 40) = V2P(b + 64); *(u16 *)(b + 44) = n | 0x8000;
     struct desc *d = &tx0.d[tx0.at]; d->buf0 = V2P(b); d->buf1 = 0; d->info = 0; __atomic_store_n(&d->ctrl, 64u << 16 | 1u << 30, __ATOMIC_RELEASE); tx0.at = (tx0.at + 1) % tx0.n; wr(tx0.reg + 8, tx0.at); return true;
 }
-static void sent(const u8 *b, u32 len) { u32 n = *(u16 *)(b + 2) & 0x3ff; for (u32 i = 0; i < n && 12 + i * 4 <= len; i++) { u32 v = *(u32 *)(b + 8 + i * 4); if (v >> 31) { n++; continue; } if (v >> 13 & 3) tx_bad++; else tx_ok++; v = v >> 16 & 0x7fff; if (v < SLOTS) busy[v] = false; } }
+static void sent(const u8 *b, u32 len) { u32 n = *(u16 *)(b + 2) & 0x3ff; for (u32 i = 0; i < n && 12 + i * 4 <= len; i++) { u32 v = *(u32 *)(b + 8 + i * 4); if (v >> 31) { n++; continue; } if (v >> 13 & 3) tx_bad++; else tx_ok++; v = v >> 16 & 0x7fff; if (v < SLOTS && busy[v]) { busy[v] = false; spare[nspare++] = v; } } }
 static u32 tlv(u8 *b, u32 at, u16 tag, const void *v, u16 n) { *(u16 *)(b + at) = tag; *(u16 *)(b + at + 2) = n + 4; memcpy(b + at + 4, v, n); return at + 4 + n; }
 static bool station(bool peer, u8 state) {                           // table entry 1: the access point; 19: what it sends to everybody
     u8 m[256] = { 0 }; m[1] = peer ? 1 : 19; m[4] = 1; m[5] = peer ? 0 : 14; u32 at = 8, cnt = 2;
@@ -227,11 +237,17 @@ static bool connected(void) {                                        // tell the
     struct { struct { u16 min, max, txop, aifs; u8 z[2]; } e[4]; u8 bss, qos, wmm, z; } q = { { { 7, 15, 94, 2, { 0 } }, { 3, 7, 47, 2, { 0 } }, { 15, 1023, 0, 3, { 0 } }, { 15, 1023, 0, 7, { 0 } } }, 0, ap.wmm, 0, 0 };   // standard waiting times before sending
     return uni(2, &b, sizeof b) && uni(2, &r, sizeof r) && station(true, 2) && mcu(0x1d, 0, 1, &q, sizeof q, false) && station(false, 2);
 }
+static struct { u8 kind, tid, token; u16 first, size; } todo[8]; static u32 todoh, todot;
 static u32 mgmt(u8 *f, u8 kind) { memset(f, 0, 24); f[0] = kind; memcpy(f + 4, ap.id, 6); memcpy(f + 10, mac, 6); memcpy(f + 16, ap.id, 6); return 24; }
 static void manage(const u8 *f, u32 n) {
     if (f[0] == 0xb0 && n >= 30) auth_status = f[24] | f[25] ? -2 : f[26] == 2 && !f[27] ? f[28] | f[29] << 8 : -2;
     if (f[0] == 0x10 && n >= 30) { assoc_status = f[26] | f[27] << 8; aid = (f[28] | f[29] << 8) & 0x3fff; }
     if ((f[0] == 0xc0 || f[0] == 0xa0) && n >= 26) { reason = f[24] | f[25] << 8; lost = true; }
+    if (f[0] == 0xd0 && n >= 28 && f[24] == 3 && todoh - todot < 8) {        // agreements about grouping, handled outside the receive path
+        u32 i = todoh % 8, cap = f[25] == 0 ? f[27] | f[28] << 8 : n >= 31 ? f[29] | f[30] << 8 : 0; todo[i].token = f[26]; todo[i].tid = cap >> 2 & 7;
+        if (f[25] == 0 && n >= 33 && cap & 2 && !(cap >> 5 & 1)) { todo[i].kind = 0; todo[i].first = (f[31] | f[32] << 8) >> 4; todoh++; }
+        if (f[25] == 1 && n >= 33 && !f[27] && !f[28] && !todo[i].tid) { todo[i].kind = 1; u32 z = cap >> 6; todo[i].size = z && z < 64 ? z : 64; todoh++; }
+        if (f[25] == 2) { cap = f[26] | f[27] << 8; todo[i].tid = cap >> 12 & 7; todo[i].kind = cap >> 11 & 1 ? 2 : 3; todoh++; } }
 }
 static bool ask(const u8 *f, u32 n, int *status) {                   // three tries, 300 ms each
     *status = -1; for (int k = 0; k < 3; k++) { if (!tx_frame(f, n, true, 0, false)) return false; for (u64 end = now_ns() + 300 * MS; now_ns() < end; sleep_ns(MS / 4)) { take(&ev0, 0); take(&ev1, 0); take(&data, 0); if (*status != -1) return !*status; if (lost) return false; } } return false;
@@ -239,13 +255,38 @@ static bool ask(const u8 *f, u32 n, int *status) {                   // three tr
 
 // The four-way handshake: both sides prove they know the password without sending it, and agree on fresh keys. The access point then hands out the group key.
 static struct { bool have, keyed; u8 pmk[32], an[32], sn[32], next[48], ptk[48], gtk[16], gid; u64 replay; bool seen; const char *problem; } ws;
-static u8 eq[4][512]; static u16 eqn[4]; static u32 eqh, eqt; static u64 pn_one[16], pn_all[4]; static u64 last_rx; static struct netif nif;
-static u64 pn48(const u8 *p) { return p[0] | (u64)p[1] << 8 | (u64)p[2] << 16 | (u64)p[3] << 24 | (u64)p[4] << 32 | (u64)p[5] << 40; }
-static void payload(u8 *e, u32 n, const u32 *w, const u8 *pn) {
-    if (n < 14) return; bool secret = (w[1] >> 16 & 31) && !(w[1] & 3u << 23); last_rx = now_ns();
-    if (secret) { if (!pn || !ws.keyed) return; bool one = (w[3] >> 16 & 3) == 1; u64 *last = one ? &pn_one[w[2] >> 16 & 15] : &pn_all[w[1] >> 21 & 3], v = pn48(pn); int part = w[4] & 3; if (v < *last || (v == *last && part != 1 && part != 2)) return; *last = v; }                    // a number seen before means a replayed frame
+static u8 eq[4][512]; static u16 eqn[4]; static u32 eqh, eqt; static u64 pn_one[16], pn_all[4]; static struct netif nif;
+static void payload(const struct meta *m, const u8 *e, u32 n) {
+    if (n < 14) return; bool secret = m->secret;
+    if (secret) { if (!ws.keyed) return; u64 *last = m->one ? &pn_one[m->tid] : &pn_all[m->kid]; if (m->pn < *last || (m->pn == *last && m->part != 1 && m->part != 2)) return; *last = m->pn; }                    // a number seen before means a replayed frame
     if (e[12] == 0x88 && e[13] == 0x8e) { if (!memcmp(e + 6, ap.id, 6) && n - 14 <= 512 && eqh - eqt < 4) { memcpy(eq[eqh % 4], e + 14, n - 14); eqn[eqh++ % 4] = n - 14; } return; }
     if (secret && authorised) net_rx(&nif, e, n);                    // nothing unencrypted ever reaches the network stack
+}
+// Frames sent as a group are acknowledged together, and the ones that got lost come again later. This puts them back in order: up to 64 wait per
+// traffic class, for at most 100 ms.
+static struct batch { bool on, started; u16 head; u32 count; struct { struct meta m; u16 n; u64 at; } s[64]; u8 *buf; } batch[8]; static u32 late, regrouped;
+static void hand(struct batch *b) { u32 i = b->head % 64; if (b->s[i].n) { payload(&b->s[i].m, b->buf + i * RXLEN, b->s[i].n); b->s[i].n = 0; b->count--; } b->head = (b->head + 1) & 4095; }
+static void ready(struct batch *b) { while (b->count && b->s[b->head % 64].n) hand(b); }
+static void skip_to(struct batch *b, u16 to) { while (b->head != to) { if (!b->count) { b->head = to; break; } hand(b); } ready(b); }
+static void move_on(u8 tid, u16 to) { if (tid < 8 && batch[tid].on && ((to - batch[tid].head) & 4095) < 2048) skip_to(&batch[tid], to); }
+static void in_order(const struct meta *m, const u8 *e, u32 n) {
+    struct batch *b = m->one && m->qos && m->tid < 8 ? &batch[m->tid] : 0; if (!b || !b->on || n > RXLEN) { payload(m, e, n); return; }
+    u32 d = (m->sn - b->head) & 4095; if (d >= 2048) { if (!b->started || ((d == 4095) && (m->part == 1 || m->part == 2))) payload(m, e, n); return; } b->started = true;
+    if (!d) { payload(m, e, n); b->head = (b->head + 1) & 4095; ready(b); return; }
+    if (d >= 64) skip_to(b, (m->sn - 63) & 4095); u32 i = m->sn % 64; if (b->s[i].n) return; b->count++; b->s[i].at = now_ns(); b->s[i].m = *m; b->s[i].n = n; memcpy(b->buf + i * RXLEN, e, n); regrouped++; ready(b);
+}
+static void overdue(void) { for (int t = 0; t < 8; t++) for (struct batch *b = &batch[t]; b->count;) { u32 k = 0; while (!b->s[(b->head + k) % 64].n) k++; if (now_ns() - b->s[(b->head + k) % 64].at < 100 * MS) break; b->head = (b->head + k) & 4095; late += k; ready(b); } }
+static void forget(struct batch *b) { for (int i = 0; i < 64; i++) b->s[i].n = 0; b->count = 0; }
+static int asked; static u64 asked_at; static bool grouping; static u32 tx_data;
+static bool group(bool tx, u8 tid, u16 first, u16 size, bool on) {   // tells the chip about a grouping agreement
+    u8 m[64] = { 0, 1, 1, 0, 1 }, w[40] = { 1, 2, 1 }; struct { u8 tid, type, z[2]; u16 sn; u8 en, z2; u16 size; u8 id[6], rtid, sel, sb, band, z3[4]; } a = { tid, tx ? 1 : 2, { 0 }, tx && on ? first : 0, tx && on, 0, on ? size : 0, { 0 }, tx ? 0 : tid, 0, !tx, 0, { 0 } }; if (!tx) memcpy(a.id, ap.id, 6);
+    u32 k = tlv(w, 8, 8, &a, sizeof a); if (!uni(3, m, tlv(m, 8, 13, w, k))) return false; memset(m + 8, 0, sizeof m - 8); struct { u8 tid, type, amsdu, en; u16 first, size; } r = { tid, tx ? 1 : 2, 0, on << tid, first, size }; return uni(3, m, tlv(m, 8, 6, &r, sizeof r));
+}
+static void agreements(void) {
+    u8 f[40]; for (; todot != todoh; todot++) { u8 k = todo[todot % 8].kind, tid = todo[todot % 8].tid; u16 first = todo[todot % 8].first; struct batch *b = &batch[tid];
+        if (k == 0) { if (!b->buf) b->buf = page_alloc_dma32(order(64 * RXLEN)); bool ok = b->buf != 0; if (ok) { forget(b); b->head = first; b->started = false; b->on = true; if (!group(false, tid, first, 64, true)) ok = b->on = false; } u32 n = mgmt(f, 0xd0); u16 cap = 2 | tid << 2 | 64 << 6; u8 a[9] = { 3, 1, todo[todot % 8].token, ok ? 0 : 37, 0, cap, cap >> 8, 0, 0 }; memcpy(f + n, a, 9); tx_frame(f, n + 9, true, 0, false); }
+        if (k == 1) grouping = group(true, tid, 0, todo[todot % 8].size, true); if (k == 2 && b->on) { move_on(tid, (b->head + 64) & 4095); b->on = false; group(false, tid, 0, 0, false); } if (k == 3 && grouping) { grouping = false; group(true, tid, 0, 0, false); } }
+    if (authorised && ap.ht && ap.wmm && !grouping && asked < 3 && tx_data > 2 && now_ns() > asked_at) { asked++; asked_at = now_ns() + 1000 * MS; u32 n = mgmt(f, 0xd0); u16 cap = 2 | 64 << 6; u8 a[9] = { 3, 0, asked, cap, cap >> 8, 0, 0, 0, 0 }; memcpy(f + n, a, 9); tx_frame(f, n + 9, true, 0, false); }
 }
 static void key_reply(u16 info, const u8 *replay, const u8 *nonce, const u8 *d, u32 n, const u8 *ptk) {
     u8 f[14 + 99 + 32] = { 0 }, t[20]; memcpy(f, ap.id, 6); memcpy(f + 6, mac, 6); f[12] = 0x88; f[13] = 0x8e; u8 *e = f + 14; e[0] = 1; e[1] = 3; e[3] = 95 + n; e[4] = 2; e[5] = info >> 8; e[6] = info; memcpy(e + 9, replay, 8); if (nonce) memcpy(e + 17, nonce, 32); e[98] = n; if (n) memcpy(e + 99, d, n);
@@ -266,17 +307,17 @@ static void handshake(u8 *e, u32 n) {
     if (!pair) { if (group_key(e + 99, dl - 8, false, pn48(e + 65))) key_reply(0x302, rb, 0, 0, 0, ws.ptk); return; }
     bool fresh = !ws.keyed || !same(ws.ptk, ptk, 48); const u8 *d = e + 99; bool ok = false; for (u32 at = 0; at + 2 <= dl - 8 && at + 2 + d[at + 1] <= dl - 8; at += 2 + d[at + 1]) if (d[at] == 48 && d[at + 1] + 2 <= 66 && !memcmp(d + at, ap.rsn, d[at + 1] + 2)) ok = true;
     if (!ok) { ws.problem = "the router's security details changed on the way: possibly a fake router"; return; }
-    key_reply(0x30a, rb, 0, 0, 0, ptk); if (fresh) { memset(pn_one, 0, sizeof pn_one); if (!set_key(true, 0, ptk + 32)) { ws.problem = "the chip refused the key"; return; } memcpy(ws.ptk, ptk, 48); ws.keyed = true; }      // the same key is never installed twice: that would restart its counter
+    key_reply(0x30a, rb, 0, 0, 0, ptk); if (fresh) { memset(pn_one, 0, sizeof pn_one); for (int t = 0; t < 8; t++) forget(&batch[t]); if (!set_key(true, 0, ptk + 32)) { ws.problem = "the chip refused the key"; return; } memcpy(ws.ptk, ptk, 48); ws.keyed = true; }      // the same key is never installed twice: that would restart its counter
     if (group_key(e + 99, dl - 8, true, pn48(e + 65))) authorised = true;
 }
-static void pump(void) { take(&ev0, 0); take(&ev1, 0); take(&data, 0); while (eqt != eqh) { handshake(eq[eqt % 4], eqn[eqt % 4]); eqt++; } }
-static void net_send(struct netif *n, const void *f, u32 len) { (void)n; if (authorised) tx_frame(f, len, false, 1, true); }
+static void pump(void) { take(&ev0, 0); take(&ev1, 0); take(&data, 0); while (eqt != eqh) { handshake(eq[eqt % 4], eqn[eqt % 4]); eqt++; } agreements(); overdue(); }
+static void net_send(struct netif *n, const void *f, u32 len) { (void)n; if (authorised) { tx_data++; tx_frame(f, len, false, 1, true); } }
 static bool final;                                                   // trying again would not help
 static bool join(const char *ssid, const char *pass) {
     static const u8 rates[] = { 1, 8, 0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36, 50, 4, 48, 72, 96, 108 }, rates5[] = { 1, 8, 0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108 }, wmm[] = { 221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0 };
     u32 sl = strlen(ssid), pl = strlen(pass); int best = -1; bool heard = false; for (int i = 0; i < nnets; i++) if (nets[i].len == sl && !memcmp(nets[i].name, ssid, sl)) { heard = true; if (nets[i].ccmp && !nets[i].pmf && (best < 0 || nets[i].dbm > nets[best].dbm)) best = i; }
     final = true; if (best < 0) { step = heard ? "this network does not offer WPA2 with AES" : "network not heard"; return false; } if (pl < 8 || pl > 63) { step = "a WPA2 password has 8 to 63 characters"; return false; }
-    final = false; ap = nets[best]; memset(&ws, 0, sizeof ws); memset(busy, 0, sizeof busy); eqh = eqt = 0; aid = 0; authorised = lost = false; reason = 0; memset(pn_all, 0, sizeof pn_all); rng_bytes(ws.sn, 32); wpa_pmk(pass, (const u8 *)ssid, sl, ws.pmk); joining = true;
+    final = false; ap = nets[best]; memset(&ws, 0, sizeof ws); memset(busy, 0, sizeof busy); for (nspare = 0; nspare < SLOTS; nspare++) spare[nspare] = nspare; for (int i = 0; i < 8; i++) { batch[i].on = false; forget(&batch[i]); } todoh = todot = asked = tx_data = 0; asked_at = 0; grouping = false; eqh = eqt = 0; aid = 0; authorised = lost = false; reason = 0; memset(pn_all, 0, sizeof pn_all); rng_bytes(ws.sn, 32); wpa_pmk(pass, (const u8 *)ssid, sl, ws.pmk); joining = true;
     if (!txbuf && !(txbuf = page_alloc_dma32(order(SLOTS * RXLEN)))) { step = "memory"; return false; }
     step = "power limit"; if (!power() || !channels(ap.ch)) return false; step = "station entry"; if (!station(true, 0)) return false; step = "channel"; if (!hold_channel(true)) return false;
     u8 f[256]; step = "authentication"; u32 n = mgmt(f, 0xb0); memcpy(f + n, "\0\0\1\0\0\0", 6); if (!ask(f, n + 6, &auth_status)) return false;
@@ -286,9 +327,10 @@ static bool join(const char *ssid, const char *pass) {
     hold_channel(false); return true;
 }
 static void leave(void) { u8 f[26]; if (joining && aid && !lost) { u32 n = mgmt(f, 0xc0); f[n] = 3; f[n + 1] = 0; tx_frame(f, 26, true, 0, false); for (int i = 0; i < 20; i++) { pump(); sleep_ns(MS); } } authorised = joining = false; }
+static void numbers(void) { kprintf("wifi: sent %u, unanswered %u, dropped %u, put back in order %u, never came %u, groups %s\n", tx_ok, tx_bad, dropped, regrouped, late, grouping ? "both ways" : batch[0].on ? "received only" : "none"); }
 static void stay(void) {                                             // carries the traffic until the connection ends
-    if (!nif.send) { strlcpy(nif.name, "wlan0", 8); memcpy(nif.mac, mac, 6); nif.send = net_send; net_register(&nif); } net_link(&nif, true);
-    while (!lost && !ws.problem) { pump(); sleep_ns(now_ns() - last_rx < 100 * MS ? MS / 4 : 2 * MS); } net_link(&nif, false);
+    if (!nif.send) { strlcpy(nif.name, "wlan0", 8); memcpy(nif.mac, mac, 6); nif.send = net_send; net_register(&nif); } net_link(&nif, true); u64 report = now_ns() + 5000 * MS; u32 seen = 0;
+    while (!lost && !ws.problem) { rang = false; wr(DMA + 0x200, rr(DMA + 0x200)); pump(); if (bells) wr(DMA + 0x204, 1 | 1 << 2 | 1 << 22); rest(bells ? 20 * MS : MS); if (in_vm && now_ns() > report) { report = now_ns() + 5000 * MS; if (tx_ok != seen) numbers(); seen = tx_ok; } } wr(DMA + 0x204, 0); net_link(&nif, false);      // the 20 ms are for overdue frames and lost interrupts numbers();
 }
 static void use(const char *ssid, const char *pass) {                // a lost connection is tried again a few times, more slowly each time
     for (int k = 0; k < 5; k++) { u64 t = now_ns(); if (join(ssid, pass)) { kprintf("wifi: connected after %lu ms, channel %u, %d dBm\n", (now_ns() - t) / MS, ap.ch, ap.dbm); k = 0; stay(); kprintf("wifi: connection lost, reason %d %s\n", reason, ws.problem ? ws.problem : ""); }
@@ -317,6 +359,6 @@ static bool config(char *ssid, char *pass) {                         // for test
 static void worker(void *a) { (void)a; bring_up(); thread_exit(); }
 void wifi_init(void) {
     struct pci *p = 0; for (int i = 0; i < npci && !p; i++) if (pcis[i].vendor == 0x14c3 && (pcis[i].device == 0x7961 || pcis[i].device == 0x0608)) p = &pcis[i]; if (!p) return;
-    u64 sz = 0, b = pci_bar(p, 0, &sz); if (!b || sz < 0x100000) { kprintf("wifi: unexpected register window\n"); return; } pci_enable(p); R = mmio_map(b, sz, false); struct thread *t = thread_new("wifi", worker, 0); if (t) { t->cls = 1; thread_ready(t); }
+    u64 sz = 0, b = pci_bar(p, 0, &sz); if (!b || sz < 0x100000) { kprintf("wifi: unexpected register window\n"); return; } pci_enable(p); R = mmio_map(b, sz, false); struct thread *t = thread_new("wifi", worker, 0); if (t) { t->cls = 1; bells = pci_irq(p, irq, 0, false); thread_ready(t); }
 }
 #endif
