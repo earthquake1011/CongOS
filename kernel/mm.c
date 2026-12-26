@@ -3,7 +3,7 @@
 #include "k.h"
 #define MAX_ORDER 13
 enum { PG_RESERVED = 0, PG_USED = 1, PG_FREE = 2, PG_SLAB = 3 };
-struct pg { u16 ref; u8 order, state; };
+struct pg { u32 ref : 26, order : 4, state : 2; };                // 16 bits were too few: one page can be mapped more than 65535 times
 struct block { struct block *next, *prev; };
 static struct pg *pg; static u64 npages;
 static struct block freel[2][MAX_ORDER + 1];
@@ -35,7 +35,7 @@ static void *alloc_zone(int z, int order) {
     struct block *b = freel[z][o].next; unlink(b);
     u64 pfn = PFN(b);
     while (o > order) { o--; push(pfn + (1ull << o), o); }
-    pg[pfn] = (struct pg){1, order, PG_USED};
+    pg[pfn] = (struct pg){.ref = 1, .order = order, .state = PG_USED};
     mem_free -= PAGE << order;
     return b;
 }
@@ -59,7 +59,8 @@ void page_unref(u64 pa) {
     if (!--pg[n].ref) release(n, pg[n].order);
     irq_restore(f);
 }
-u32 page_refs(u64 pa) { u64 n = pa >> 12; return n < npages && pg[n].state == PG_USED ? pg[n].ref : 0xffff; }
+void page_pin(u64 pa) { pg[pa >> 12].state = PG_RESERVED; }      // never counted and never freed again
+u32 page_refs(u64 pa) { u64 n = pa >> 12; return n < npages && pg[n].state == PG_USED ? pg[n].ref : ~0u; }
 
 static void *slab[8];                                     // 16 .. 2048 bytes
 void *kmalloc(size_t n) {

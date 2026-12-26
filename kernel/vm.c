@@ -165,7 +165,7 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
     if (write ? !(v->prot & PROT_WRITE) : exec ? !(v->prot & PROT_EXEC) : !v->prot) return false;
     u64 *p = pte_get(P2V(m->cr3), a, true); if (!p) return false;
     if (v->phys) { *p = (v->phys + a - v->start) | v->attr | pte_flags(v, v->prot & PROT_WRITE); return true; }
-    if (!zero_pa) zero_pa = V2P(page_zalloc(0));
+    if (!zero_pa) { void *z = page_zalloc(0); if (!z) return false; zero_pa = V2P(z); page_pin(zero_pa); }      // shared by all memory that was only read so far
     if (*p & PTE_P) {
         if (!write || *p & PTE_W) { *p |= PTE_U; invlpg(a); return true; }          // another CPU got here first
         u64 pa = *p & PTE_ADDR;

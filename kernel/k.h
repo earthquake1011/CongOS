@@ -54,7 +54,7 @@ void *page_alloc(int order);              // contiguous, not zeroed; NULL when o
 void *page_zalloc(int order); void *page_alloc_dma32(int order);
 extern u64 low_page;                      // one free page below 1 MiB, for starting CPUs
 void page_free(void *, int order);
-void page_ref(u64 pa); void page_unref(u64 pa); u32 page_refs(u64 pa);
+void page_ref(u64 pa); void page_unref(u64 pa); void page_pin(u64 pa); u32 page_refs(u64 pa);
 void *kmalloc(size_t); void *kzalloc(size_t); void kfree(void *); void *krealloc(void *, size_t);
 void *mmio_map(u64 phys, u64 size, bool wc);
 extern u64 mem_total, mem_free; extern u64 kernel_cr3;
