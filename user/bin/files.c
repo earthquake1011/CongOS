@@ -150,8 +150,8 @@ static void menu(int x, int y, bool on) {
     else if (on && c == 1 && e[cur].bin) { I("Open", "Enter", OPEN); LINE; I("Empty Recycle Bin", 0, EMPTY, .off = !trash_full()); }
     else if (on && bin) { I("Restore", 0, RESTORE); LINE; I("Delete permanently", "Del", PURGE); LINE; I("Properties", 0, PROPS); }
     else if (on) { I("Open", "Enter", OPEN); if (c == 1 && !isdir(cur)) I("Open with Text Editor", 0, EDITOR); LINE; I("Cut", "Ctrl+X", CUT); I("Copy", "Ctrl+C", COPY); I("Copy path", 0, CPATH); LINE; I("Rename", "F2", RENAME, .off = c != 1); I("Delete", "Del", DEL); I("Delete permanently", "Shift+Del", PURGE); LINE; I("Properties", 0, PROPS); }
-    else if (bin) { I("Empty Recycle Bin", 0, EMPTY, .off = !n); I("Select all", "Ctrl+A", ALL, .off = !n); LINE; I("Refresh", "F5", REFRESH); }
-    else { I("New folder", "Ctrl+Shift+N", NEWDIR); I("New text file", 0, NEWFILE); LINE; I("Paste", "Ctrl+V", PASTE, .off = !clip); I("Undo", "Ctrl+Z", UNDO, .off = !nun); I("Select all", "Ctrl+A", ALL); LINE; I("Sort by name", 0, S0, .mark = sortk == 0); I("Sort by date", 0, S1, .mark = sortk == 1); I("Sort by size", 0, S2, .mark = sortk == 2); I("Sort by type", 0, S3, .mark = sortk == 3); LINE; I("Open terminal here", 0, TERM); I("Refresh", "F5", REFRESH); if (desk) { LINE; I("Change wallpaper", 0, WALL); I("Display settings", 0, DISPLAY); } }
+    else if (bin) { I("Refresh", "F5", REFRESH); LINE; I("Empty Recycle Bin", 0, EMPTY, .off = !n); I("Select all", "Ctrl+A", ALL, .off = !n); }
+    else { I("Refresh", "F5", REFRESH); LINE; I("New folder", "Ctrl+Shift+N", NEWDIR); I("New text file", 0, NEWFILE); LINE; I("Paste", "Ctrl+V", PASTE, .off = !clip); I("Undo", "Ctrl+Z", UNDO, .off = !nun); I("Select all", "Ctrl+A", ALL); LINE; if (!desk) { I("Sort by name", 0, S0, .mark = sortk == 0); I("Sort by date", 0, S1, .mark = sortk == 1); I("Sort by size", 0, S2, .mark = sortk == 2); I("Sort by type", 0, S3, .mark = sortk == 3); LINE; } I("Open terminal here", 0, TERM); if (desk) { LINE; I("Change wallpaper", 0, WALL); I("Display settings", 0, DISPLAY); } }
     menu_show(x, y, m, k); win_redraw();
 }
 
