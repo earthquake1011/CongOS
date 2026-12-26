@@ -1,0 +1,9 @@
+// What the firmware left in the graphics chip. Reads only.
+#include "lab.h"
+int main(void) {
+    if (!lab_open()) return 1; printf("memory window %lx, %lu MiB; doorbells %lx, %lu KiB\n", win_at, win_size >> 20, bell_at, bell_size >> 10);
+    static const struct { const char *n; u32 r; } t[] = {{"memory of the chip, MiB", NBIO(0xc3)}, {"security processor alive", MP0(0x91)}, {"security processor version", MP0(0x7a)}, {"its queue", MP0(0x80)}, {"its queue, write pointer", MP0(0x83)}, {"its queue, address", MP0(0x85)}, {"graphics status", GC(4)}, {"graphics status 2", GC(2)}, {"shader engine status", GC(5)}, {"address layout", GC(0x63e)}, {"shader array", GC(0x26f)}, {"pixel units off", GC(0x63d)},
+        {"command processor control", GC(0x1b6)}, {"command processor status", GC(0x1a0)}, {"compute control", GC(0x8d)}, {"ring 0 control", GC(0x1041)}, {"list controller control", GC1(0x4c00)}, {"list controller status", GC1(0x4c04)}, {"list controller power", GC1(0x4c40)}, {"power gating", GC1(0x4c43)}, {"clock gating", GC1(0x4c49)}, {"scratch 0", GC1(0x2040)},
+        {"graphics: memory from", GC(0x980)}, {"graphics: memory to", GC(0x981)}, {"graphics: memory offset", GC(0x96b)}, {"graphics: context 0", GC(0x880)}, {"hub: memory from", MMHUB(0x82c)}, {"hub: memory to", MMHUB(0x82d)}, {"hub: memory offset", MMHUB(0x817)}, {"hub: aperture low", MMHUB(0x831)}, {"hub: aperture high", MMHUB(0x832)}, {"hub: address cache", MMHUB(0x833)}, {"hub: context 0", MMHUB(0x6c0)}, {"interrupt ring", IH(0x80)}, {"copy engine status", SDMA(0x25)}, {"copy engine control", SDMA(0x2a)}};
+    for (u32 i = 0; i < sizeof t / sizeof *t; i++) printf("%-28s %05x = %08x\n", t[i].n, t[i].r, rd(t[i].r));
+    u32 from = rd(MMHUB(0x82c)) & 0xffffff, to = rd(MMHUB(0x82d)) & 0xffffff, off = rd(MMHUB(0x817)); printf("the chip sees its memory at %lx to %lx; it lies at %lx in the computer's memory\n", (u64)from << 24, ((u64)to << 24) + 0xffffff, (u64)off << 24); return 0; }

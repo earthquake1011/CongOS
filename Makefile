@@ -3,7 +3,7 @@ B := build
 KSRC := $(wildcard kernel/*.c)
 KOBJ := $(KSRC:kernel/%.c=$(B)/k/%.o) $(B)/k/entry.o
 KFLAGS := -target x86_64-unknown-none-elf -std=gnu11 -O2 -g -ffreestanding -fno-stack-protector -fno-pic -mcmodel=kernel \
-  -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -MMD
+  -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -MMD $(if $(GPULAB),-DGPULAB)
 all: $(B)/congos.efi
 $(B)/k/%.o: kernel/%.c ; @mkdir -p $(@D); clang $(KFLAGS) -c $< -o $@
 $(B)/k/%.o: kernel/%.S ; @mkdir -p $(@D); clang $(KFLAGS) -c $< -o $@
