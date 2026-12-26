@@ -146,6 +146,28 @@ static void vol_look(void) { char *t = read_file("/dev/volume", 0); int o = vol,
 static void vol_set(int v, bool m) { if (vol < 0) return; char b[24]; v = CLAMP(v, 0, 100); for (int k = 0; k < 2; k++) { int f = open("/dev/volume", O_WRONLY, 0); if (f < 0) return; snprintf(b, 24, k ? "muted %d" : "volume %d", k ? m : v); write(f, b, strlen(b)); close(f); } vol_look(); snprintf(b, 24, "%d", vol); conf_set("volume", b); }
 static void vol_open(bool on) { if (on == vopen) return; vopen = on; vdrag = false; damage(pad(volp())); damage(panel()); }
 
+// Alt+Tab as in Windows: the windows in the order they were used last, so a short press goes back and forth between two. Held longer, it shows them with a picture each.
+static struct { bool on, shown, eaten; int n, sel, tw; u64 at, next; cl *w[32]; surf pic[32]; } sw; static void raise(cl *); static void close_menus(void);
+static rect swr(int i) { int th = sw.tw * 9 / 16 + 34, k = MIN(MAX((W - 80) / sw.tw, 1), sw.n), h = (sw.n + k - 1) / k; rect p = {(W - k * sw.tw) / 2 - 12, (H - h * th) / 2 - 12, k * sw.tw + 24, h * th + 24}; return i < 0 ? p : (rect){p.x + 12 + i % k * sw.tw, p.y + 12 + i / k * th, sw.tw, th}; }      // tile i, or all of it
+static int sw_at(int x, int y) { if (sw.shown) for (int i = 0; i < sw.n; i++) if (rect_has(swr(i), x, y)) return i; return -1; }
+static void sw_pick(int i) { if (i == sw.sel) return; if (sw.shown) { damage(swr(sw.sel)); damage(swr(i)); } sw.sel = i; }
+static void sw_end(bool go) { if (!sw.on) return; cl *c = go && sw.n ? sw.w[sw.sel] : 0; if (sw.shown) damage(pad(swr(-1))); for (int i = 0; i < sw.n; i++) { free(sw.pic[i].px); sw.pic[i].px = 0; } sw.on = sw.shown = false; if (c) raise(c); }
+static void sw_step(int d, bool again) {                             // again: the key repeats; that is slower than typing and stops at the end
+    u64 t = now_ns(); if (again && (!sw.on || t < sw.next)) return; sw.next = t + (again ? 110000000 : 600000000);
+    if (!sw.on) { cl *a = active(); sw.n = 0; for (int k = 0; k < 2; k++) for (cl *c = top; c; c = c->below) if (c->mapped && c->min == k && sw.n < 32) sw.w[sw.n++] = c; if (!sw.n) return; close_menus(); sopen_set(false); sw.on = true; sw.shown = false; sw.at = t + 130000000; sw.sel = sw.w[0] == a ? 0 : d > 0 ? -1 : 0; }
+    int i = sw.sel + d; if (again && (i < 0 || i >= sw.n)) return; sw_pick((i + sw.n) % sw.n);
+}
+static void sw_show(void) {                                          // still held after a moment: now the pictures are worth making
+    sw.shown = true; for (sw.tw = 280; sw.tw > 100 && swr(-1).h > H - 40;) sw.tw -= 12;
+    for (int i = 0; i < sw.n; i++) { surf *s = &sw.w[i]->s; if (!s->px || !s->w || !s->h) continue; int w = sw.tw - 20, h = sw.tw * 9 / 16 - 12, x = MIN(w, s->w), y = (s64)x * s->h / s->w; if (y > h) { y = h; x = (s64)y * s->w / s->h; } sw.pic[i] = surf_new(MAX(x, 1), MAX(y, 1)); surf_scale(&sw.pic[i], s); } damage(pad(swr(-1)));
+}
+static void sw_gone(cl *c) { for (int i = 0; i < sw.n && sw.on; i++) if (sw.w[i] == c) { if (sw.shown) damage(pad(swr(-1))); free(sw.pic[i].px); sw.n--; for (int k = i; k < sw.n; k++) { sw.w[k] = sw.w[k + 1]; sw.pic[k] = sw.pic[k + 1]; } sw.pic[sw.n].px = 0; if (sw.sel > i || sw.sel == sw.n) sw.sel = MAX(sw.sel - 1, 0); if (!sw.n) sw.on = sw.shown = false; } }
+static int sw_wait(int ms) { u64 t = now_ns(); return !sw.on || sw.shown ? ms : MIN(ms, sw.at > t ? (int)((sw.at - t) / 1000000) + 1 : 0); }
+static void sw_draw(surf *s) {
+    rect p = swr(-1); shadow(s, p, SH, 180); glassy(s, p, 14, 0xdc1b1f27);
+    for (int i = 0; i < sw.n; i++) { rect r = swr(i); if (!rect_and(r, s->clip).w) continue; rect b = {r.x + 3, r.y + 3, r.w - 6, r.h - 6}; if (i == sw.sel) { round_rect(s, b, 10, 0x30ffffff); round_frame(s, b, 10, 0xffffffff); round_frame(s, (rect){b.x + 1, b.y + 1, b.w - 2, b.h - 2}, 9, 0xffffffff); }
+        icon_draw(s, r.x + 11, r.y + 9, 20, sw.w[i]->icon[0] ? sw.w[i]->icon : "file"); surf t = surf_clip(*s, (rect){r.x, r.y, r.w - 12, r.h}); text(&t, f_sans, 13, r.x + 38, r.y + 24, C_TEXT, sw.w[i]->title); surf *m = &sw.pic[i]; if (m->px) blit(s, r.x + (r.w - m->w) / 2, r.y + 34 + (r.h - 42 - m->h) / 2, m, (rect){0, 0, m->w, m->h}); }
+}
 static struct { int k, step; u64 t; bool shown; } bye; static void bye_draw(surf *); static rect byer(void);
 // Pictures are put together shortly before the beam has left the screen and copied right behind it: nothing is torn, and what changes twice between two pictures is drawn once.
 static rect out[16]; static int nout, fbfd = -1; static u64 cost = 2000000;
@@ -174,6 +196,7 @@ covered:
     if (sopen && rect_and(pad(sr()), d).w) draw_search(&s);
     if (menu) { rect m = menur(); if (rect_and(pad(m), d).w) draw_rows(&s, m, napps + 3, 40, mname, micon); }
     if (ctx) { rect m = ctxr(); if (rect_and(pad(m), d).w) draw_rows(&s, m, nctx, 32, cname, 0); }
+    if (sw.shown && rect_and(pad(swr(-1)), d).w) sw_draw(&s);
     if (warn.pid && rect_and(pad(wr()), d).w) draw_warn(&s); if (bye.shown && rect_and(pad(byer()), d).w) bye_draw(&s);
     if (fx.on) return;                                               // the effect puts it on the screen
     draw_cursor(&s);
@@ -195,7 +218,7 @@ static void place(cl *c, rect r) { damage(outer(c)); bool rs = r.w != c->r.w || 
 static void fullscreen(cl *c, bool on) { if (c->full == on) return; if (on) c->before = c->r; c->full = on; place(c, on ? (rect){0, 0, W, H} : c->before); damage(screen()); }
 static void maximize(cl *c) { if (c->full) return; if (c->max) { c->max = false; place(c, c->old); } else { c->old = c->r; damage(outer(c)); c->max = true; place(c, (rect){0, TITLE_H, W, H - PANEL_H - TITLE_H}); } }
 static void minimize(cl *c) { damage(outer(c)); damage(panel()); c->min = true; cl *n = active(); send(c, (msg){.type = M_FOCUS}); importance(c, 0); if (n) { importance(n, -5); send(n, (msg){.type = M_FOCUS, .a = 1}); if (n != base) damage(outer(n)); } }
-static void drop(cl *c) { if (c == base) { base = 0; ondesk = false; baseat = now_ns() + 500000000; damage(screen()); } if (ctxc == c) { ctxc = 0; ctx = false; } damage(outer(c)); damage(panel()); for (cl **p = &top; *p; p = &(*p)->below) if (*p == c) { *p = c->below; break; } if (c->map) munmap(c->map, c->maplen); close(c->fd); if (drag == c) drag = 0; if (grab == c) grab = 0; free(c); cl *n = active(); if (n) { importance(n, -5); send(n, (msg){.type = M_FOCUS, .a = 1}); if (n != base) damage(outer(n)); } }
+static void drop(cl *c) { sw_gone(c); if (c == base) { base = 0; ondesk = false; baseat = now_ns() + 500000000; damage(screen()); } if (ctxc == c) { ctxc = 0; ctx = false; } damage(outer(c)); damage(panel()); for (cl **p = &top; *p; p = &(*p)->below) if (*p == c) { *p = c->below; break; } if (c->map) munmap(c->map, c->maplen); close(c->fd); if (drag == c) drag = 0; if (grab == c) grab = 0; free(c); cl *n = active(); if (n) { importance(n, -5); send(n, (msg){.type = M_FOCUS, .a = 1}); if (n != base) damage(outer(n)); } }
 static void set_glass(void) { surf a = surf_new(W / 6, H / 6), b = surf_new(W / 6, H / 6); surf_scale(&a, &wall); surf_blur(&b, &a, 5); surf_scale(&glass, &b); free(a.px); free(b.px); damage(screen()); }
 static void set_wall(const char *p) {
     surf i; if (*p && *p != ':' && image_load(p, &i)) { surf_scale(&wall, &i); free(i.px); set_glass(); return; }
@@ -210,7 +233,7 @@ static void set_wall(const char *p) {
 // second to finish, and the kernel saves the files and stops the drive, Wi-Fi and sound before the power goes.
 static rect byer(void) { return (rect){(W - 460) / 2, H / 2 - 110, 460, 190}; } static rect byeb(int i) { rect r = byer(); return (rect){r.x + 20 + i * 214, r.y + r.h - 54, 206, 36}; }
 static void power(int k) {
-    if (k == 0) { fill(&fb, (rect){0, 0, W, H}, 0xff000000); SC(169, 0xfee1dead, 672274793, 0xd000fce2, 0, 0, 0); struct input e[64]; while (read(inp, e, sizeof e) > 0) {} mods = btn = 0; damage(screen()); return; }
+    sw_end(false); if (k == 0) { fill(&fb, (rect){0, 0, W, H}, 0xff000000); SC(169, 0xfee1dead, 672274793, 0xd000fce2, 0, 0, 0); struct input e[64]; while (read(inp, e, sizeof e) > 0) {} mods = btn = 0; damage(screen()); return; }
     if (bye.step) return; bye.k = k; bye.step = 1; bye.shown = false; bye.t = now_ns(); for (cl *c = top; c; c = c->below) if (c->mapped) send(c, (msg){.type = M_CLOSE});
 }
 static void bye_press(void) { for (int i = 0; i < 2; i++) if (rect_has(byeb(i), mx, my)) { damage(screen()); bye.shown = false; bye.step = i ? 0 : 2; } }
@@ -234,6 +257,7 @@ static cl *at(int x, int y, int *e) { for (cl *c = top; c; c = c->below) { if (!
 static void ctx_open(cl *c) { close_menus(); ctxc = c; nctx = 3; ctxi[0] = !c ? "Task Manager" : c->min || c->max ? "Restore" : "Maximize"; ctxi[1] = c ? "Minimize" : "Settings"; ctxi[2] = c ? "Close" : "Terminal"; ctx = true; ctxx = mx; ctxy = my; damage(pad(ctxr())); }
 static void press(int b) {
     if (bye.shown) { bye_press(); return; } if (bye.step > 1) return;
+    if (sw.on) { int i = sw_at(mx, my); if (i >= 0) sw_pick(i); sw_end(i >= 0); return; }
     bool dbl = now_ns() - lastclick < 400000000 && lx - mx < 5 && mx - lx < 5 && ly - my < 5 && my - ly < 5; lastclick = dbl ? 0 : now_ns(); lx = mx; ly = my;
     if (warn.pid && rect_has(wr(), mx, my)) { if (warn.closed) warn.pid = 0; else for (int i = 0; i < 2; i++) if (rect_has(wb(i), mx, my)) { kill(warn.pid, i ? SIGCONT : SIGKILL); warn.pid = 0; break; } damage(screen()); return; }
     if (menu) { rect m = menur(); if (rect_has(m, mx, my)) { int i = (my - m.y - 4) / 40; close_menus(); if (i >= napps) { if (i < napps + 3) power(i - napps); } else if (i >= 0) launch(apps[i].argv); return; } }
@@ -263,6 +287,7 @@ static void motion(void) {
         cl *c = drag; if (!dragmode) { if (c->max) { c->max = false; rect r = c->old; r.x = mx - r.w / 2; r.y = my + 16; ox = mx - r.x; oy = my - r.y; place(c, r); } place(c, (rect){mx - ox, CLAMP(my - oy, TITLE_H, H - PANEL_H), c->r.w, c->r.h}); }
         else { rect r = dr0; int dx = mx - ox, dy = my - oy; if (dragmode & 1) { dx = MIN(dx, r.w - 200); r.x += dx; r.w -= dx; } if (dragmode & 2) r.w = MAX(r.w + dx, 200); if (dragmode & 4) { dy = MIN(dy, r.h - 100); r.y += dy; r.h -= dy; } if (dragmode & 8) r.h = MAX(r.h + dy, 100); place(c, r); } return;
     }
+    if (sw.shown) { int i = sw_at(mx, my); if (i >= 0) sw_pick(i); return; }
     int e = 0; cl *c = grab ? grab : (sopen && rect_has(sr(), mx, my)) || rect_has(panel(), mx, my) ? 0 : at(mx, my, &e); if (c && (grab || (!e && my >= c->r.y))) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn});
     static bool onb; bool nb = !c && base && !rect_has(panel(), mx, my) && !(sopen && rect_has(sr(), mx, my)) && !(menu && rect_has(menur(), mx, my)) && !(ctx && rect_has(ctxr(), mx, my)); if (nb || onb) send(base, (msg){.type = M_MOUSE, .s = {mods}, .a = nb ? mx : -1, .b = nb ? my : -1, .c = btn}); onb = nb;
     static rect hov; rect h = {0, 0, 0, 0}; if (menu && rect_has(menur(), mx, my)) h = menur(); else if (ctx && rect_has(ctxr(), mx, my)) h = ctxr(); else if (warn.pid && rect_has(wr(), mx, my)) h = wr(); else if (sopen && rect_has(sr(), mx, my)) h = sr(); else if (rect_has(panel(), mx, my)) h = panel(); else if (c && my < c->r.y) { rect f = frame(c); h = (rect){f.x + f.w - 132, f.y, 132, TITLE_H}; } damage(hov); damage(h); hov = h;
@@ -275,12 +300,13 @@ static void lights(void) { struct input e = {.type = 17, .code = 0, .val = (num 
 static void key(int code, int val) {
     static const char lo[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ", up[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "; static bool super_used;
     int m = code == 42 || code == 54 ? MOD_SHIFT : code == 29 || code == 97 ? MOD_CTRL : code == 56 || code == 100 ? MOD_ALT : code == 125 || code == 126 ? MOD_SUPER : 0;
-    if (m) { if (val) mods |= m; else mods &= ~m; if (m == MOD_SUPER) { if (val == 1) super_used = false; else if (!val && !super_used) { sopen_set(false); open_menu(); } } return; }
+    if (m) { if (val) mods |= m; else mods &= ~m; if (m == MOD_ALT && !val) sw_end(true); if (m == MOD_SUPER) { if (val == 1) super_used = false; else if (!val && !super_used) { sopen_set(false); open_menu(); } } return; }
     if (code >= 113 && code <= 115) { if (val && vol >= 0) { vol_look(); if (code == 113) { if (val == 1) vol_set(vol, !vmute); } else vol_set(vol + (code == 115 ? 4 : -4), false); vshow = now_ns() + 1500000000; vol_open(true); } return; }
     if (val && mods & MOD_SUPER) { super_used = true; cl *a = active(); if (a == base) a = 0; if (code == K_SPACE) { vi = !vi; nraw = nshown = 0; damage(panel()); } if (code == K_ENTER) launch(apps[1].argv); if (code == 18) launch(apps[0].argv); if (code == 31) { close_menus(); sopen_set(!sopen); } if (a && code == K_UP && !a->max) maximize(a); if (a && code == K_DOWN) { if (a->max && !a->full) maximize(a); else minimize(a); } if (a && !a->full && (code == K_LEFT || code == K_RIGHT)) { if (a->max) { a->max = false; a->r = a->old; } place(a, (rect){code == K_LEFT ? 1 : W / 2 + 1, TITLE_H, W / 2 - 2, H - PANEL_H - TITLE_H}); damage(screen()); } return; }
     if (code == 58 || code == 69) { if (val == 1) { if (code == 58) caps = !caps; else num = !num; lights(); } return; }
     if (val == 1 && (mods & 3) == 3 && code == K_ESC) { char *a[] = {"tasks", 0}; launch(a); return; }   // Ctrl+Shift+Esc
-    if (val && mods & MOD_ALT && code == K_TAB) { cl *l = 0; for (cl *c = top; c; c = c->below) if (c->mapped) l = c; if (l && l != active()) raise(l); return; }
+    if (code == K_TAB && !val && sw.eaten) { sw.eaten = false; return; } if (val && mods & MOD_ALT && code == K_TAB) { sw.eaten = true; nraw = nshown = 0; if (!bye.step) sw_step(mods & MOD_SHIFT ? -1 : 1, val == 2); return; }
+    if (sw.on) { if (val && (code == K_LEFT || code == K_RIGHT || code == K_UP || code == K_DOWN)) sw_step(code == K_LEFT || code == K_UP ? -1 : 1, val == 2); if (val == 1 && (code == K_ESC || code == K_ENTER)) sw_end(code == K_ENTER); return; }
     if (val && mods & MOD_ALT && code == K_F4) { send(active(), (msg){.type = M_CLOSE}); return; }
     if (val && (menu || ctx) && code == K_ESC) { close_menus(); return; }
     int c = 0; if (code < (int)sizeof lo) { bool sh = mods & MOD_SHIFT; c = lo[code]; if (c >= 'a' && c <= 'z' ? sh != caps : sh) c = up[code]; } else if (code == 98) c = '/'; else if (code == K_KPENTER) c = '\n';
@@ -345,13 +371,14 @@ int main(void) {
     inp = open("/dev/input/event0", O_RDWR | O_NONBLOCK | O_CLOEXEC, 0); lights(); int nfd = open("/dev/notice", O_RDONLY | O_CLOEXEC, 0); unlink("/run/desk"); lsock = SC(41, 1, 1 | O_CLOEXEC | O_NONBLOCK, 0, 0, 0, 0); struct { u16 f; char p[32]; } a = {1, "/run/desk"}; SC(49, lsock, &a, 14, 0, 0, 0); SC(50, lsock, 8, 0, 0, 0, 0);
     mkdir("/root/Desktop", 0755); chdir("/root"); char wp[232]; conf_get("wallpaper", wp, sizeof wp); set_wall(wp); { char on[8]; conf_get("boost", on, 8); int pw = open("/dev/power", O_WRONLY | O_CLOEXEC, 0); if (pw >= 0) { write(pw, *on == '1' ? "boost 1" : "boost 0", 7); close(pw); } } { char *t = read_file("/root/.config/recent", 0); for (char *l = t; l && *l && nrecent < 16;) { char *e = strchr(l, '\n'); if (e) *e = 0; strlcpy(recent[nrecent++], l, 300); if (!e) break; l = e + 1; } free(t); } u64 min = 0, frames = now_ns();
     fx.on = 1; for (;;) {
+        if (sw.on && !sw.shown && now_ns() >= sw.at) sw_show();
         bool had = ndmg; u64 hold = paint();
         if (had && !hold && frames) { dprintf(2, "desk: %dx%d, first frame after %lu ms\n", W, H, now_ns() / 1000000); frames = 0; }
         int fw = curtain(); if (bye.step) bye_step(); if (!base && now_ns() >= baseat) { baseat = now_ns() + 3000000000; char *a[] = {"files", "--desktop", 0}; launch(a); }
         struct pollfd pf[68] = {{inp, POLLIN, 0}, {lsock, POLLIN, 0}, {cpipe, POLLIN, 0}, {nfd, POLLIN, 0}}; cl *who[68]; int n = 4; for (cl *c = top; c && n < 68; c = c->below) { who[n] = c; pf[n++] = (struct pollfd){c->fd, POLLIN, 0}; }
         static u64 sat; static int tries; if (vol < 0 && tries < 10 && now_ns() >= sat) { sat = now_ns() + 1000000000; tries++; vol_look(); if (vol >= 0) { char b[8]; conf_get("volume", b, 8); if (*b) vol_set(strtol(b, 0, 10), false); } } if (vopen && vshow && now_ns() > vshow) vol_open(false);
         static u64 wat; static struct wifi wn; if (wlan != -2 && now_ns() >= wat) { wifi_look(&wn); int o = wlan; wlan = !wn.there ? -2 : !strcmp(wn.state, "connected") ? 1 : !strcmp(wn.state, "connecting") ? 5 : 0; if (wlan == 1) for (int i = 0; i < wn.n; i++) if (!strcmp(wn.net[i].name, wn.name)) wlan = wifi_bars(wn.net[i].dbm); if (o != wlan) damage(panel()); wat = now_ns() + (wlan > 0 && wlan < 5 ? 5000000000 : 1500000000); }
-        u64 s = wall_s(), nn = now_ns(); int most = ndmg && !hold ? 0 : fw >= 0 ? fw : bye.step ? 50 : !base ? 500 : vopen && vshow ? 200 : vol < 0 && tries < 10 ? 1000 : wlan >= 0 ? 1500 : 60050; if (hold && fw < 0) { u64 ts[2] = {0, hold}; SC(271, pf, n, ts, 0, 8, 0); } else poll(pf, n, fw >= 0 || ndmg || bye.step ? most : warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : MIN((int)(60 - s % 60) * 1000 + 50, most)); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
+        u64 s = wall_s(), nn = now_ns(); int most = ndmg && !hold ? 0 : fw >= 0 ? fw : bye.step ? 50 : !base ? 500 : vopen && vshow ? 200 : vol < 0 && tries < 10 ? 1000 : wlan >= 0 ? 1500 : 60050; if (hold && fw < 0) { u64 ts[2] = {0, hold}; SC(271, pf, n, ts, 0, 8, 0); } else poll(pf, n, sw_wait(fw >= 0 || ndmg || bye.step ? most : warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : MIN((int)(60 - s % 60) * 1000 + 50, most))); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
         if (wall_s() / 60 != min) { min = wall_s() / 60; damage(panel()); }
         if (pf[0].revents) input();
         if (pf[1].revents) { int c = SC(288, lsock, 0, 0, O_CLOEXEC | O_NONBLOCK, 0, 0); if (c >= 0) { cl *k = calloc(1, sizeof *k), **q = &top; k->fd = c; while (*q) q = &(*q)->below; *q = k; } }
