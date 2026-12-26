@@ -8,7 +8,7 @@ surf surf_new(int w, int h); surf surf_wrap(u32 *px, int w, int h, int stride); 
 void fill(surf *s, rect r, u32 c); void round_rect(surf *s, rect r, int rad, u32 c); void round_frame(surf *s, rect r, int rad, u32 c);
 void blit(surf *d, int x, int y, const surf *s, rect from); void blit_alpha(surf *d, int x, int y, const surf *s, rect from);
 void shadow(surf *s, rect r, int size, int alpha); void line(surf *s, float x0, float y0, float x1, float y1, float w, u32 c);
-void surf_blur(surf *d, const surf *s, int radius); void round_corners(surf *s, rect r, int rad, u32 *save, bool restore);
+void halo(surf *s, rect r, int rad, float gap, float w, int glow, u32 c); void surf_blur(surf *d, const surf *s, int radius); void round_corners(surf *s, rect r, int rad, u32 *save, bool restore);
 void surf_scale(surf *d, const surf *s);                            // cover-fit, bilinear with box prefilter
 typedef struct font font;
 font *font_open(const char *path); extern font *f_sans, *f_bold, *f_mono; void fonts_init(void);

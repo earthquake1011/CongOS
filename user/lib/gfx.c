@@ -60,6 +60,12 @@ void surf_blur(surf *d, const surf *s, int rad) {                   // three box
     }
     free(tmp);
 }
+// A smooth ring around a rounded box: gap pixels away, w wide, and a glow that fades out over the next pixels.
+void halo(surf *s, rect r, int rad, float gap, float w, int glow, u32 c) {
+    int m = (int)(gap + w) + glow + 2; rect o = rect_and((rect){r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m}, s->clip); float hw = r.w / 2.f, hh = r.h / 2.f, cx = r.x + hw, cy = r.y + hh; int A = (c >> 24) + (c >> 31);
+    for (int y = o.y; y < o.y + o.h; y++) { float qy = MAX(y + .5f - cy, cy - y - .5f) - hh + rad; u32 *p = s->px + (s64)y * s->stride; bool mid = y >= r.y + rad && y < r.y + r.h - rad;
+        for (int x = o.x; x < o.x + o.w; x++) { if (mid && x >= r.x && x < r.x + r.w) { x = r.x + r.w - 1; continue; } float qx = MAX(x + .5f - cx, cx - x - .5f) - hw + rad, u = MAX(qx, 0), v = MAX(qy, 0), d = (u > 0 && v > 0 ? fsqrt(u * u + v * v) : MAX(MAX(qx, qy), 0)) - rad - gap, a = CLAMP(MIN(d, w - d) + .5f, 0, 1); if (d > w - .5f) { float g = 1 - (d - w) / MAX(glow, 1); if (g > 0) a = MAX(a, g * g * .42f); } if (a > 0) p[x] = mix(p[x], c, (u32)(a * A)); } }
+}
 void round_corners(surf *s, rect r, int rad, u32 *save, bool restore) {      // call with restore = false before drawing a box and true afterwards: its corners become see-through
     for (int k = 0; k < 4; k++) for (int y = 0; y < rad; y++) for (int x = 0; x < rad; x++) {
         int px = k & 1 ? r.x + r.w - rad + x : r.x + x, py = k & 2 ? r.y + r.h - rad + y : r.y + y; if (!rect_has(s->clip, px, py)) continue;
