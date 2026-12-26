@@ -112,6 +112,17 @@ static s64 sys_rename(int d1, const char *u1, int d2, const char *u2, u32 fl) {
     if (!e) { vfs_detach(n); vfs_attach(n, d, last); }
     node_put(d); node_put(n); return e;
 }
+// Only the time of the last change is kept. stamp: the wanted time in ns, or an error; LEAVE means as it was. unit: ns in the second number, 0 for whole seconds
+#define LEAVE (1ll << 62)
+static s64 stamp(u64 at, u32 unit) {
+    if (!at) return wall_ns(); if (!user_ok((void *)at, unit ? 32 : 16, false)) return -EFAULT; s64 s = ((s64 *)at)[unit ? 2 : 1], k = unit ? ((s64 *)at)[3] : 0; if (unit == 1 && k == 0x3fffffff) return wall_ns(); if (unit == 1 && k == 0x3ffffffe) return LEAVE;
+    if (k < 0 || k * unit > 999999999 || k > 999999999) return -EINVAL; return (s < 0 ? 0 : MIN(s, 4600000000ll)) * 1000000000 + k * unit;
+}
+static s64 sys_utime(int dir, const char *path, s64 t, u32 fl) {
+    struct node *n; s64 x; if (t < 0) return t; if (!path) { struct file *q = fd_get(dir); if (!q) return -EBADF; if (!(n = q->node)) return 0; node_get(n); }
+    else { PATH(s, path); n = base_of(dir, s, &x); if (!n) return x; if (!*s && !(fl & 0x1000)) return -ENOENT; n = *s ? path_lookup(n, s, !(fl & 0x100)) : (node_get(n), n); if (IS_ERR(n)) return (s64)n; }
+    if (t != LEAVE) { fs_adopt(n); n->mtime = t; fs_dirty(n); fs_event_file(n, 4); } node_put(n); return 0;
+}
 static s64 sys_readlink(int dfd, const char *up, char *b, s64 cap) {
     PATH(p, up); s64 e; struct node *bs = base_of(dfd, p, &e); if (!bs) return e; if (cap <= 0) return -EINVAL; U(b, cap, true); char t[1024];
     { struct node *n = path_lookup(bs, p, false); if (IS_ERR(n)) return (s64)n; e = (n->mode & S_MT) == S_LNK ? 0 : -EINVAL; if (!e) strlcpy(t, n->link, sizeof t); node_put(n); if (e) return e; }
@@ -349,7 +360,8 @@ static s64 sys(struct regs *r) {
     case 90: c = b; b = a; a = -100; // fallthrough
     case 268: { PATH(s, b); struct node *n = base_of(a, s, &x); if (!n) return x; n = path_lookup(n, s, true); if (IS_ERR(n)) return (s64)n; fs_adopt(n); n->mode = (n->mode & S_MT) | (c & 07777); fs_dirty(n); node_put(n); return 0; }
     case 91: { struct file *q = fd_get(a); if (!q) return -EBADF; if (q->node) { fs_adopt(q->node); q->node->mode = (q->node->mode & S_MT) | (b & 07777); fs_dirty(q->node); } return 0; }
-    case 92: case 93: case 94: case 260: case 280: return 0;        // single-user system
+    case 92: case 93: case 94: case 260: return 0;                  // single-user system
+    case 132: return sys_utime(-100, (void *)a, stamp(b, 0), 0); case 235: return sys_utime(-100, (void *)a, stamp(b, 1000), 0); case 261: return sys_utime(a, (void *)b, stamp(c, 1000), 0); case 280: return sys_utime(a, (void *)b, stamp(c, 1), d);
     case 105: case 106: b = a; // fallthrough
     case 113: case 114: c = r->rax < 113 ? b : ~0u; // fallthrough
     case 117: case 119: { u32 me = p->ns.user->id[r->rax == 106 || r->rax == 114 || r->rax == 119].in; return ((u32)a == me || a == ~0u || r->rax < 113) && ((u32)b == me || (u32)b == ~0u) && ((u32)c == me || (u32)c == ~0u) ? 0 : -EINVAL; }    // there is nobody else to become
