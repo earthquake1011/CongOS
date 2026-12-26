@@ -409,6 +409,7 @@ static s64 sys(struct regs *r) {
     case 286: return tfd_time(a, true, b, (void *)c, (void *)d);
     case 287: return tfd_time(a, false, 0, 0, (void *)b);
     case 318: U(a, b, true); rng_bytes((void *)a, MIN(b, 1ull << 25)); return MIN(b, 1ull << 25);
+    case 312: { if (c) return -EINVAL; struct proc *x1 = proc_seen(a), *x2 = proc_seen(b); if (!x1 || !x2) return -ESRCH; if (!may_inspect(x1) || !may_inspect(x2)) return -EPERM; if (d >= (u64)x1->nfds || e >= (u64)x2->nfds || !x1->fds[d] || !x2->fds[e]) return -EBADF; return x1->fds[d] == x2->fds[e] ? 0 : x1->fds[d] < x2->fds[e] ? 1 : 2; }      // kcmp: do two descriptors mean the same open file?
     case 319: { PATH(s, a); struct node *n = node_new(0, s, S_REG | 0700); struct node *tmp = n; n->rdev = MEMFD | !(b & 2); n->vol = true; struct file *q = file_new(0, 0, O_RDWR); extern const struct fops *reg_fops(void); q->ops = reg_fops(); q->node = tmp; return fd_install(q, b & 1, 0); }
     case 324: if (a == 0) return 0; tlb_shootdown(p->mm->cr3); return 0;   // the IPI serialises every running thread
     case 436: for (u64 i = a; i <= b && i < (u64)p->nfds; i++) if (p->fds[i]) { if (c & 4) p->cloexec[i] = 1; else fd_close(i); } return 0;

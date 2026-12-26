@@ -20,14 +20,14 @@ static void chip_lock(void) { while (busy) wait_on(&busyq, 0); busy = true; } st
 bool gpu_busy(void) { return users; }
 void gpu_halt(void) { if (R && G.on) { gw(GC(0x1b6), 0x15000000); gw(GC(0x8d), 0x50000000); for (int i = 0; i < 100 && gr(GC(4)) >> 31; i++) udelay(1000); udelay(2000); G.on = false; } }      // also right before another kernel starts
 // --- jobs that are done. The chip does not interrupt yet: while it works, this thread looks every 0.1 ms; otherwise it sleeps.
-static void watch(void *a) { (void)a; u64 last = 0, since = 0; for (;;) {
+static void watch(void *a) { (void)a; __asm__ volatile("cli"); u64 last = 0, since = 0; for (;;) {      // without interrupts, as wait_on() asks: else a tick in the wrong moment lets it sleep for ever
     if (!G.on || finished(G.sent)) { ev_wake(&doneq); since = 0; if (!G.on || finished(G.sent)) wait_on(0, 0); continue; }
     if (G.seen != last || !since) { if (G.seen != last) ev_wake(&doneq); last = G.seen; since = now_ns(); } else if (now_ns() - since > 2000000000ull) {
         chip_state("a job hangs"); u32 id = 0; u64 at = 0; if (chip_fault(&id, &at)) { lastfault[0] = id; faultat = at; if (id < 16 && owner[id]) owner[id]->lost = true; } chip_lock(); resets++; chip_start(); chip_unlock(); kprintf("gpu: reset %u, %s\n", resets, G.on ? "goes on" : "FAILED"); ev_wake(&doneq); since = 0; continue; }
     wait_on(0, now_ns() + 100000); } }
 static bool job_done(u64 n) { return !G.on || finished(n); }
 static s64 job_wait(u64 n, u64 until) {                              // until: 0 for ever, 1 only look; 0 when done, -ETIME
-    for (int i = 0; i < 200 && !job_done(n) && until != 1; i++) __asm__ volatile("pause"); while (!job_done(n)) { if (until == 1 || (until && now_ns() >= until)) return -62; if (sig_pending()) return -ERESTART; wait_on(&doneq.w, until ? MIN(until, now_ns() + 1000000) : now_ns() + 1000000); } return 0; }
+    for (int i = 0; i < 200 && !job_done(n) && until != 1; i++) __asm__ volatile("pause"); while (!job_done(n)) { if (until == 1 || (until && now_ns() >= until)) return -62; if (sig_pending()) return -ERESTART; thread_wake(watcher); wait_on(&doneq.w, until ? MIN(until, now_ns() + 1000000) : now_ns() + 1000000); } return 0; }
 static void job_settle(u64 n) { u64 t = now_ns(); while (!job_done(n) && now_ns() - t < 5000000000ull) wait_on(&doneq.w, now_ns() + 500000); }       // cannot be interrupted: before memory is given back
 static bool chip_ready(void) { if (G.on) return true; chip_lock(); bool ok = G.on || chip_start(); chip_unlock(); if (ok) kprintf("gpu: started\n"); return ok; }
 // --- buffers
@@ -70,7 +70,7 @@ static s64 sync_wait(struct gfile *g, const u32 *h, u32 n, s64 until, u32 fl, u3
 static s64 io_cs(struct gfile *g, u64 *a) {
     struct { u32 ctx, list, n, fl; u64 chunks; } *q = (void *)a; if (q->ctx >= NELEM(g->ctx) || !g->ctx[q->ctx].on || !q->n || q->n > 64) return -EINVAL; if (!user_ok((void *)q->chunks, q->n * 8, false)) return -EFAULT; if (g->lost) return -125; if (!g->s.root) return -EINVAL;
     struct gib ib[16]; int ni = 0, no = 0; u32 out[64]; u64 note = 0; struct bo *nb = 0; bool pre = false; for (u32 i = 0; i < q->n; i++) { u64 cp = ((u64 *)q->chunks)[i]; if (!user_ok((void *)cp, 16, false)) return -EFAULT; struct { u32 id, dw; u64 at; } c; memcpy(&c, (void *)cp, 16); if (c.dw > 4096 || !user_ok((void *)c.at, c.dw * 4, false)) return -EFAULT; const u32 *d = (void *)c.at;
-        if (c.id == 1) { struct { u32 pad, fl; u64 va; u32 bytes, ip, inst, ring; } x; if (c.dw < 8 || ni == NELEM(ib)) return -EINVAL; memcpy(&x, d, 32); if (x.ip || x.inst || x.ring || x.bytes & 3 || x.va & 3 || x.bytes >> 22) return -EINVAL; if (x.bytes) ib[ni++] = (struct gib){x.va & HOLE, x.bytes / 4, x.fl & 1}; pre |= x.fl >> 1 & 1; }
+        if (c.id == 1) { struct { u32 pad, fl; u64 va; u32 bytes, ip, inst, ring; } x; if (c.dw < 8 || ni == NELEM(ib)) return -EINVAL; memcpy(&x, d, 32); if (x.ip || x.inst || x.ring || x.bytes & 3 || x.va & 3 || x.bytes >> 22) return -EINVAL; if (x.bytes) { if (x.va + (1ull << 47) >> 48) return -EINVAL; ib[ni++] = (struct gib){x.va, x.bytes / 4, x.fl & 1}; } pre |= x.fl >> 1 & 1; }
         else if (c.id == 2) { if (c.dw < 2) return -EINVAL; nb = bo_get(g, d[0]); if (!nb || d[1] + 8ull > nb->size || d[1] & 7) return -EINVAL; note = d[1]; }
         else if (c.id == 4) { for (u32 k = 0; k < c.dw; k++) { struct sync *s = sync_get(g, d[k]); if (!s) return -ENOENT; if (!s->set) return -EINVAL; } }
         else if (c.id == 5) { for (u32 k = 0; k < c.dw; k++) { if (no == NELEM(out) || !sync_get(g, d[k])) return -EINVAL; out[no++] = d[k]; } } else if (c.id != 3 && c.id != 6 && c.id != 7) return -EINVAL; }
