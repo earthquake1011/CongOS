@@ -284,6 +284,7 @@ static cl *at(int, int, int *); static void look_edge(void) {                   
 }
 static cl *at(int x, int y, int *e) { *e = 0; for (cl *c = top; c; c = c->below) { if (!c->mapped || c->min) continue; if ((*e = edges(c, x, y)) || rect_has(frame(c), x, y)) return c; } return 0; }
 static void ctx_open(cl *c) { close_menus(); ctxc = c; nctx = 3; ctxi[0] = !c ? "Task Manager" : c->min || c->max ? "Restore" : "Maximize"; ctxi[1] = c ? "Minimize" : "Settings"; ctxi[2] = c ? "Close" : "Terminal"; ctx = true; ctxx = mx; ctxy = my; damage(pad(ctxr())); }
+static bool pair;                                                    // Ctrl and Shift are down and nothing else was pressed: letting go switches Telex
 static void press(int b) {
     if (bye.shown) { bye_press(); return; } if (bye.step > 1) return;
     if (sw.on) { int i = sw_at(mx, my); if (i >= 0) sw_pick(i); sw_end(i >= 0); return; }
@@ -329,8 +330,8 @@ static void lights(void) { struct input e = {.type = 17, .code = 0, .val = (num 
 static void key(int code, int val) {
     static const char lo[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ", up[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "; static bool super_used;
     int m = code == 42 || code == 54 ? MOD_SHIFT : code == 29 || code == 97 ? MOD_CTRL : code == 56 || code == 100 ? MOD_ALT : code == 125 || code == 126 ? MOD_SUPER : 0;
-    if (m) { if (val) mods |= m; else mods &= ~m; if (m == MOD_ALT && !val) sw_end(true); if (m == MOD_SUPER) { if (val == 1) super_used = false; else if (!val && !super_used) { sopen_set(false); open_menu(); } } return; }
-    if (code >= 113 && code <= 115) { if (val && vol >= 0) { vol_look(); if (code == 113) { if (val == 1) vol_set(vol, !vmute); } else vol_set(vol + (code == 115 ? 4 : -4), false); vshow = now_ns() + 1500000000; vol_open(true); } return; }
+    if (m) { if (val == 1) pair = (mods | m) == (MOD_CTRL | MOD_SHIFT); else if (!val) { if (pair) { vi = !vi; nraw = nshown = 0; damage(panel()); } pair = false; } if (val) mods |= m; else mods &= ~m; if (m == MOD_ALT && !val) sw_end(true); if (m == MOD_SUPER) { if (val == 1) super_used = false; else if (!val && !super_used) { sopen_set(false); open_menu(); } } return; }
+    if (val) pair = false; if (code >= 113 && code <= 115) { if (val && vol >= 0) { vol_look(); if (code == 113) { if (val == 1) vol_set(vol, !vmute); } else vol_set(vol + (code == 115 ? 4 : -4), false); vshow = now_ns() + 1500000000; vol_open(true); } return; }
     if (val && mods & MOD_SUPER) { super_used = true; cl *a = active(); if (a == base) a = 0; if (code == K_SPACE) { vi = !vi; nraw = nshown = 0; damage(panel()); } if (code == K_ENTER) launch(apps[1].argv); if (code == 18) launch(apps[0].argv); if (code == 31 && mods & MOD_SHIFT) { if (val == 1) capture(); } else if (code == 31) { close_menus(); sopen_set(!sopen); } if (a && code == K_UP && !a->max) maximize(a); if (a && code == K_DOWN) { if (a->max && !a->full) maximize(a); else minimize(a); } if (a && !a->full && (code == K_LEFT || code == K_RIGHT)) { a->max = false; place(a, (rect){code == K_LEFT ? 1 : W / 2 + 1, th(a), W / 2 - 2, H - PANEL_H - th(a)}); } return; }
     if (code == 99) { if (val == 1) capture(); return; }            // Print Screen
     if (code == 58 || code == 69) { if (val == 1) { if (code == 58) caps = !caps; else num = !num; lights(); } return; }
@@ -362,9 +363,9 @@ static void input(void) {
     for (int i = 0; i < n / (s64)sizeof *e; i++) {
         if (e[i].type == 2 && e[i].code < 2) { int v = e[i].val, a = v < 0 ? -v : v; if (a > 6) v += v / 2; if (e[i].code) my = CLAMP(my + v, 0, H - 1); else mx = CLAMP(mx + v, 0, W - 1); moved = true; }
         else if (e[i].type == 3 && e[i].code < 2) { if (e[i].code) my = CLAMP(e[i].val * H >> 15, 0, H - 1); else mx = CLAMP(e[i].val * W >> 15, 0, W - 1); moved = true; }
-        else if (e[i].type == 2 && e[i].code == 8) { if (vol >= 0 && (rect_has(volr(), mx, my) || (vopen && rect_has(volp(), mx, my)))) { vol_set(vol + e[i].val * 4, false); continue; } if (sopen && rect_has(sr(), mx, my)) { stop_ = CLAMP(stop_ - e[i].val * 2, 0, MAX(nrs - srows(), 0)); damage(pad(sr())); continue; } int ed; cl *c = at(mx, my, &ed); if (c && my >= c->r.y) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .d = e[i].val}); }
+        else if (e[i].type == 2 && e[i].code == 8) { pair = false; if (vol >= 0 && (rect_has(volr(), mx, my) || (vopen && rect_has(volp(), mx, my)))) { vol_set(vol + e[i].val * 4, false); continue; } if (sopen && rect_has(sr(), mx, my)) { stop_ = CLAMP(stop_ - e[i].val * 2, 0, MAX(nrs - srows(), 0)); damage(pad(sr())); continue; } int ed; cl *c = at(mx, my, &ed); if (c && my >= c->r.y) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .d = e[i].val}); }
         else if (e[i].type == 1 && e[i].code >= 0x110 && e[i].code < 0x113) {
-            if (moved) { motion(); moved = false; } int b = e[i].code - 0x110; if (e[i].val) btn |= 1 << b; else btn &= ~(1 << b); nraw = nshown = 0;
+            if (moved) { motion(); moved = false; } pair = false; int b = e[i].code - 0x110; if (e[i].val) btn |= 1 << b; else btn &= ~(1 << b); nraw = nshown = 0;
             if (e[i].val) press(b); cl *c = grab; if (c) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .e = 1 << b}); if (!e[i].val) release(b); if (!btn) grab = 0;
         } else if (e[i].type == 1) key(e[i].code, e[i].val);
     }

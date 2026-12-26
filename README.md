@@ -16,7 +16,7 @@ Then open http://localhost:6080. From a checkout, `docker compose up --build` do
 
 Text copied in CongOS also goes to your computer's clipboard, or waits behind the Copy button if you have not just pressed something in the page. In the terminal, select with the mouse (double click takes a whole word or link, Shift+drag works in programs that use the mouse) and press Ctrl+Shift+C. Programs in CongOS cannot read your computer's clipboard. The page must be opened as `localhost` or by address; `-e CONGOS_HOST=name` allows one other name.
 
-Shortcuts: Super opens the menu, Super+Enter a terminal, Super+E files, Super+S search, Super+Shift+S or Print Screen a screenshot, Alt+Tab the other windows, Super+Space switches Vietnamese Telex input.
+Shortcuts: Super opens the menu, Super+Enter a terminal, Super+E files, Super+S search, Super+Shift+S or Print Screen a screenshot, Alt+Tab the other windows, Ctrl+Shift or Super+Space switches Vietnamese Telex input.
 
 ## Build and test
 
