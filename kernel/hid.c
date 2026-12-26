@@ -2,7 +2,7 @@
 #include "pci.h"
 struct field { u8 id, flags, size, slot; u16 off, page, usage; s32 lmin, lmax; };      // one value per field; slot = finger collection number
 struct hid { int modeid; struct field f[256]; int n; bool ids, pad; int nslot; u8 keys[32], mods; u32 btn; int maxx, maxy;
-    int lx, ly, lc, startx, starty, travel, sx, sy; u64 down, tapped; int maxc; bool again, drag; };
+    int lx, ly, lc, startx, starty, travel, sx, sy, fx, fy, gx, gy, wx, wy; bool roll; u64 down, tapped; int maxc; bool again, drag; };
 struct glob { u16 page; s32 lmin, lmax; u32 size, count; u8 id; };
 struct hid *hid_parse(const u8 *d, int len) {
     struct hid *h = kzalloc(sizeof *h); h->modeid = -1; struct glob g = {0}, st[4]; int sp = 0; u32 us[64], nu = 0, umin = 0, umax = 0; bool range = false; u16 bits[256] = {0}; int depth = 0, fdepth = -1, slot = 0;
@@ -43,16 +43,18 @@ static void touch(struct hid *h, int n, int x, int y, bool click) { // n fingers
         h->maxc = MAX(h->maxc, n);
         if (!n && t - h->down < 220000000 && h->travel < 25 && !h->btn) { int b = h->maxc == 1 ? 0x110 : h->maxc == 2 ? 0x111 : 0x112; input_event(1, b, 1); input_event(0, 0, 0); input_event(1, b, 0); sync = true; if (b == 0x110) h->tapped = t; }
         if (h->drag && !n) { input_event(1, 0x110, 0); h->drag = false; sync = true; }
-        h->sx = h->sy = 0;
+        h->sx = h->sy = h->wx = h->wy = 0; if (h->roll) { h->roll = false; input_event(2, 13, 1); sync = true; }
     } else if (n) {
         int dx = x - h->lx, dy = y - h->ly; h->travel += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
         if (n == 1 && h->again && !h->drag && !h->btn && h->travel > 12) { input_event(1, 0x110, 1); input_event(0, 0, 0); h->drag = true; }      // tap, then touch again and move: drags, for example to select text
         if (n > 1 && (h->btn || h->drag)) { dx *= n; dy *= n; }     // one finger holds the button, another moves: the mean goes only part of the way
         if ((n == 1 || h->btn || h->drag) && (h->travel > 6 || t - h->down > 150000000)) { if (dx) input_event(2, 0, dx); if (dy) input_event(2, 1, dy); sync = dx || dy; }
-        else if (n == 2) { h->sy += dy; while (h->sy >= 24) { input_event(2, 8, 1); h->sy -= 24; sync = true; } while (h->sy <= -24) { input_event(2, 8, -1); h->sy += 24; sync = true; } }      // the page follows the fingers
+        else if (n == 2 && h->travel > 8) {                         // the page follows the fingers in small steps: codes 11 and 12, 120 for a step of a wheel, up and right; 13: lifted
+            int x = h->fx - h->gx, y = h->fy - h->gy; h->wx += x < 0 ? -x : x; h->wy += y < 0 ? -y : y; if (h->wx > h->wy * 2) h->sx -= x * 5; else h->sy += y * 5;
+            int a = h->sy / 16, b = h->sx / 16; if (a > 1 || a < -1) { input_event(2, 11, a); h->sy -= a * 16; h->roll = sync = true; } if (b > 1 || b < -1) { input_event(2, 12, b); h->sx -= b * 16; h->roll = sync = true; } }
     }
     if (click) h->travel = 1000;                                    // a pressed button is not also a tap
-    h->lx = x; h->ly = y; h->lc = n;
+    h->lx = x; h->ly = y; h->lc = n; h->gx = h->fx; h->gy = h->fy;
     u32 want = click ? h->btn ? h->btn : n >= 2 ? 2 : 1 : 0; for (int i = 0; i < 2; i++) if ((want ^ h->btn) >> i & 1) { input_event(1, 0x110 + i, want >> i & 1); sync = true; } h->btn = want;
     if (sync) input_event(0, 0, 0);
 }
@@ -69,7 +71,7 @@ void hid_report(struct hid *h, const u8 *d, int len) {
             if (f->usage == 0x38) { if (v) { input_event(2, 8, v); sync = true; } } else if (f->usage < 0x32) { if (f->flags & 4) { if (v) { input_event(2, f->usage - 0x30, v); sync = true; } } else { input_event(3, f->usage - 0x30, (s64)(v - f->lmin) * 32767 / MAX(f->lmax - f->lmin, 1)); sync = true; } }
         }
     }
-    if (pad) { int n = 0, x = 0, y = 0; for (int i = 0; i < 8; i++) if (tip[i]) { n++; x += px[i]; y += py[i]; } int k = MAX(h->maxx, 1); if (n) { x = (s64)x * 1200 / n / k; y = (s64)y * 1200 / n / k; } touch(h, n, n ? x : h->lx, n ? y : h->ly, click); return; }
+    if (pad) { int n = 0, x = 0, y = 0; for (int i = 0; i < 8; i++) if (tip[i]) { n++; x += px[i]; y += py[i]; } int k = MAX(h->maxx, 1); if (n) { h->fx = (s64)x * 19200 / n / k; h->fy = (s64)y * 19200 / n / k; x = h->fx / 16; y = h->fy / 16; } touch(h, n, n ? x : h->lx, n ? y : h->ly, click); return; }
     if (kb) {
         for (int i = 0; i < 8; i++) if ((mods ^ h->mods) >> i & 1) { input_event(1, modmap[i], mods >> i & 1); sync = true; }
         for (int i = 4; i < 256; i++) { bool a = now[i / 8] >> (i & 7) & 1, b = h->keys[i / 8] >> (i & 7) & 1; if (a != b && keymap[i]) { input_event(1, keymap[i], a); sync = true; void key_repeat(int, bool); key_repeat(keymap[i], a); } }

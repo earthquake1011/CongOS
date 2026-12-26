@@ -171,7 +171,7 @@ static void mouse(int x, int y, int b, int chg, int wh) {
     int q = ask_mouse(x, y, b, chg); if (q >= 0) { if (q) answered(q == 1); return; } q = menu_mouse(x, y, b, chg); if (q >= 0) { if (q) act(q); return; }
     if (dragging) touch(ghost()); mx = x; my = y; if (dragging) touch(ghost()); bool ctrl = win.mods & MOD_CTRL, shift = win.mods & MOD_SHIFT, down = chg && b & chg; int h = hit(x, y);
     if (h != hov) { if (hov >= 0 && (drives || hov < n)) touch(wide(hov)); if (h >= 0) touch(wide(h)); hov = h; } static bool edge; bool ed = !desk && (x < SW || y < TH); if (ed || edge) { touch((rect){0, 0, SW, win.s.h}); touch((rect){0, 0, win.s.w, TH}); } edge = ed;
-    if (wh) { scroll(-wh * 60); if (band) band_to(x, y); return; }
+    if (wh) { scroll(-wh); hov = hit(x, y); if (band) band_to(x, y); return; }
     if (b & 1 && !chg) { if (band) { if (y < TH) scroll(-20); if (y > win.s.h - BH) scroll(20); band_to(x, y); } else if (pend && (x - px > 5 || px - x > 5 || y - py > 5 || py - y > 5)) { pend = false; dragging = true; defer = -1; touch(ghost()); } return; }
     if (chg == 1 && !down) {
         if (band) { band = false; touch((rect){bandr.x - 1, bandr.y - 1, bandr.w + 2, bandr.h + 2}); } if (defer >= 0 && defer < n) { only(defer); win_redraw(); } defer = -1; pend = false;

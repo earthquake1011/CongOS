@@ -14,7 +14,7 @@ static void draw(void) {
 static void act(int id) { if (id == FIT) { zoom = 0; ox = oy = 0; } if (id == FULL) zoom = 1; if (id == WALL && !wallpaper_set(path)) ask_show(T("Wallpaper"), T("This picture cannot be used"), 0, false); win_redraw(); }
 static void mouse(int x, int y, int b, int chg, int wh) {
     if (ask_mouse(x, y, b, chg) >= 0) return; int q = menu_mouse(x, y, b, chg); if (q >= 0) { if (q) act(q); return; } if (!ok) return;
-    if (wh) { if (!zoom) zoom = fit(); zoom = CLAMP(wh > 0 ? zoom * 1.2f : zoom / 1.2f, .02f, 16); win_redraw(); }
+    if (wh && (wh = win_steps(wh, 60))) { if (!zoom) zoom = fit(); zoom = CLAMP(wh > 0 ? zoom * 1.2f : zoom / 1.2f, .02f, 16); win_redraw(); }
     if (chg == 2 && b & 2) { item m[] = {{"Set as wallpaper", 0, WALL}, {0}, {"Fit to window", "0", FIT, .mark = !zoom}, {"Actual size", "1", FULL, .mark = zoom == 1}}; menu_show(x, y, m, 4); win_redraw(); return; }
     if (chg == 1) { dr = b & 1; dx = x - ox; dy = y - oy; } else if (dr && b & 1) { ox = x - dx; oy = y - dy; win_redraw(); }
 }

@@ -35,7 +35,8 @@ bool win_dispatch(void) {
         memcpy(q, part, off); s64 n = read(win.fd, (char *)q + off, sizeof q - off); if (n <= 0) return false; n += off; int k = n / sizeof(msg); off = n % sizeof(msg); memcpy(part, (char *)q + k * sizeof(msg), off);
         for (int i = 0; i < k; i++) switch (q[i].type) {
             case M_KEY: if (win.key && q[i].d) win.key(q[i].a, q[i].b, q[i].c); break;
-            case M_MOUSE: win.mods = q[i].s[0]; if (win.mouse) win.mouse(q[i].a, q[i].b, q[i].c, q[i].e, q[i].d); break;
+            case M_MOUSE: win.mods = q[i].s[0]; if (win.mouse) win.mouse(q[i].a, q[i].b, q[i].c, q[i].e, q[i].d * 60); break;
+            case M_SCROLL: { static int rest; win.mods = q[i].s[0]; rest += q[i].d; int k = rest / 2; rest -= k * 2; if (k && win.mouse) win.mouse(q[i].a, q[i].b, q[i].c, 0, k); break; }
             case M_DROP: if (win.drop) win.drop(q[i].a, q[i].b, q[i].c); break;
             case M_RESIZE: rw = q[i].a; rh = q[i].b; break;
             case M_FOCUS: win.focused = q[i].a; if (win.focus) win.focus(q[i].a); redraw = true; break;
@@ -46,6 +47,7 @@ bool win_dispatch(void) {
     if (rw && (rw != win.s.w || rh != win.s.h)) { buffer(rw, rh); if (win.resized) win.resized(); redraw = true; }
     return true;
 }
+int win_steps(int w, int per) { static int rest; if ((w > 0) != (rest > 0)) rest = 0; rest += w; int k = rest / per; rest -= k * per; return k; }
 void win_loop(void) { for (;;) { win_flush(); struct pollfd p = {win.fd, POLLIN, 0}; poll(&p, 1, -1); if (!win_dispatch()) exit(0); } }
 // One clipboard for everything: a file, replaced as a whole. In a virtual machine that offers it, the text also goes out to the host; nothing ever comes in that way.
 // Text or one PNG picture; programs that want text find nothing while a picture is there.
