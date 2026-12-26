@@ -40,10 +40,12 @@ static bool codec(void) {
 }
 
 // Voices
-struct voice { s16 *buf; u32 r, w, frac, rate, ch, bytes, high, lim, span; bool go, dry, hold; struct evq q; }; static struct voice *vs[32];
+struct voice { s16 *buf; u32 r, w, r0, frac, rate, ch, bytes, high, lim, span; u64 at; bool go, dry, hold; struct evq q; }; static struct voice *vs[32];
 static u32 room(struct voice *v) { u32 u = v->w - v->r; return u < v->lim ? v->lim - u : 0; }        // a program can ask for less buffering, so that its sound comes sooner
+// Mixing takes 5 ms at a time, but whoever shows pictures to the sound wants to know better: between two periods the position moves on with the clock.
+static u32 place(struct voice *v) { u32 d = v->r - v->r0; u64 e = (now_ns() - v->at) * v->rate / 1000000000; return !v->go || e >= d ? v->r : v->r0 + (u32)e; }
 static bool mix(s32 *o) {                                            // adds one period of every voice; false when nothing plays
-    bool any = false; memset(o, 0, PER * 8); for (int i = 0; i < 32; i++) { struct voice *v = vs[i]; if (!v || !v->go) continue; any = true; u32 step = ((u64)v->rate << 16) / RATE;
+    bool any = false; memset(o, 0, PER * 8); for (int i = 0; i < 32; i++) { struct voice *v = vs[i]; if (!v || !v->go) continue; any = true; v->r0 = v->r; v->at = now_ns(); u32 step = ((u64)v->rate << 16) / RATE;
         for (int k = 0; k < PER; k++) { if (v->w - v->r < 2) { if (v->w != v->r && v->dry) v->r = v->w; if (v->w == v->r) v->go = false; break; }
             s16 *a = v->buf + v->r % VLEN * 2, *b = v->buf + (v->r + 1) % VLEN * 2; s32 f = v->frac >> 1; o[k * 2] += a[0] + ((b[0] - a[0]) * f >> 15); o[k * 2 + 1] += a[1] + ((b[1] - a[1]) * f >> 15); v->frac += step; v->r += v->frac >> 16; v->frac &= 0xffff; if ((s32)(v->w - v->r) < 0) v->r = v->w; }
         ev_wake(&v->q); } return any;
@@ -78,16 +80,16 @@ static s64 dsp_write(struct file *f, const void *b, u64 n, s64 *pos) {
         u32 k = MIN((u64)MIN(room(v), 1024), left); for (u32 i = 0; i < k; i++, p += fr) { s16 *o = v->buf + (v->w + i) % VLEN * 2; for (u32 c = 0; c < 2; c++) { const u8 *q = p + (c < v->ch ? c : 0) * v->bytes; o[c] = v->bytes == 1 ? (q[0] - 128) << 8 : (s16)(q[v->high - 1] | q[v->high] << 8); } } v->w += k; left -= k; if (v->w - v->r >= MIN(PER * (AHEAD + 3), v->lim * 3 / 4)) start(v); breathe(); }
     return p == (const u8 *)b ? -EAGAIN : p - (const u8 *)b;
 }
-static int dsp_poll(struct file *f, struct pollent *e) { struct voice *v = f->priv; ev_add(&v->q, e); return room(v) >= v->lim / 8 ? POLLOUT : 0; }
+static int dsp_poll(struct file *f, struct pollent *e) { struct voice *v = f->priv; ev_add(&v->q, e); u32 u = v->w - place(v); return (u < v->lim && v->lim - u >= v->lim / 8) || v->w - v->r <= v->lim / 2 ? POLLOUT : 0; }      // half empty is always reason enough: only mixing wakes the writer, and a small buffer must not run dry until then
 static void limit(struct voice *v) { if (v->span) v->lim = MIN(MAX(v->span / (v->ch * v->bytes), PER * 2), VLEN); }     // the size was asked for in bytes, and the format may still change: ALSA asks while it tries out 6 channels, then plays 2
 static s64 dsp_ioctl(struct file *f, u32 c, u64 arg) {
-    struct voice *v = f->priv; u32 fr = v->ch * v->bytes, *a = (u32 *)arg; if (c == 0x5000) { v->r = v->w = v->frac = 0; v->go = false; return 0; } if (c == 0x5008) { start(v); return 0; }
+    struct voice *v = f->priv; u32 fr = v->ch * v->bytes, *a = (u32 *)arg; if (c == 0x5000) { v->r = v->w = v->r0 = v->frac = 0; v->go = false; return 0; } if (c == 0x5008) { start(v); return 0; }
     if (c == 0x5001) { v->dry = true; if (v->w != v->r) start(v); int r = EV_WAIT(&v->q, !v->go); v->dry = false; return r; } if (!user_ok(a, c == 0x8010500c ? 16 : 4, true)) return -EFAULT;
     if (c == 0xc0045002) { v->rate = *a = MIN(MAX(*a, 4000), 192000); return 0; } if (c == 0xc0045003) { v->ch = *a ? 2 : 1; limit(v); return 0; } if (c == 0xc0045006) { v->ch = *a = MIN(MAX(*a, 1), 8); limit(v); return 0; }
     if (c == 0xc0045005) { if (*a == 8 || *a == 0x1000 || *a == 0x8000 || *a == 0x10) { v->bytes = *a == 8 ? 1 : *a == 0x10 ? 2 : 4; v->high = *a == 0x1000 ? 3 : *a == 0x8000 ? 2 : 1; limit(v); } *a = v->bytes == 1 ? 8 : v->bytes == 2 ? 0x10 : v->high == 2 ? 0x8000 : 0x1000; return 0; }      // 8, 16, 24 in 32, or 32 bit
     if (c == 0x8004500b) { *a = 0x9018; return 0; } if (c == 0xc0045004) { *a = 1024 * fr; return 0; } if (c == 0xc004500a) { u64 z = (u64)MIN(*a >> 16, 1024) << MIN(*a & 63, 20); v->span = z; limit(v); return 0; }
     if (c == 0x8004500f) { *a = 0x1200; return 0; } if (c == 0x40045010) { v->hold = !(*a & 2); if (!v->hold && v->w != v->r) start(v); return 0; }          // it can be told when to begin, and knows its position
-    if (c == 0x800c5012) { if (!user_ok(a, 12, true)) return -EFAULT; u64 done = (u64)v->r * fr; a[0] = done; a[1] = 1; a[2] = done % (v->span ? v->span : VLEN * fr); return 0; } if (c == 0x80045017) { *a = (v->w - v->r) * fr; return 0; }
+    if (c == 0x800c5012) { if (!user_ok(a, 12, true)) return -EFAULT; u64 done = (u64)place(v) * fr; a[0] = done; a[1] = 1; a[2] = done % (v->span ? v->span : VLEN * fr); return 0; } if (c == 0x80045017) { *a = (v->w - place(v)) * fr; return 0; }
     if (c == 0x8010500c) { a[0] = room(v) / 1024; a[1] = v->lim / 1024; a[2] = 1024 * fr; a[3] = room(v) * fr; return 0; } return -EINVAL;
 }
 static s64 vol_read(struct file *f, void *b, u64 n, s64 *pos) { (void)f; char t[80]; u64 l = snprintf(t, 80, "volume %d\nmuted %d\noutput %s\n", volume, muted, phones ? "headphones" : "speakers"), k = (u64)*pos < l ? MIN(n, l - *pos) : 0; memcpy(b, t + (k ? *pos : 0), k); *pos += k; return k; }
