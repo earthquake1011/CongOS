@@ -54,7 +54,7 @@ static rect volt(void) { rect p = volp(); return (rect){p.x + 54, p.y + 10, p.w 
 static rect langr(void) { return (rect){W - 138, H - PANEL_H + 11, 34, 26}; }
 static rect sr_(void), tabs_(void);
 // Menus rise a little and fade in when they open.
-enum { P_MENU, P_CTX, P_FIND, P_VOL, P_TABS, NPOP }; static struct { u64 at; int off, al; } pop[NPOP] = {{0, 0, 256}, {0, 0, 256}, {0, 0, 256}, {0, 0, 256}, {0, 0, 256}};
+enum { P_MENU, P_CTX, P_FIND, P_VOL, P_TABS, P_OVER, NPOP }; static struct { u64 at; int off, al; } pop[NPOP] = {{0, 0, 256}, {0, 0, 256}, {0, 0, 256}, {0, 0, 256}, {0, 0, 256}, {0, 0, 256}};
 static void pop_up(int i) { if (!moves) return; pop[i].at = now_ns(); pop[i].al = 0; pop[i].off = 14; }
 static rect menur(void) { return (rect){look.bar ? CLAMP(barx() - 20, 8, W - 260) : 8, H - PANEL_H - 8 - (napps + 3) * 40 - 8 + pop[P_MENU].off, 250, (napps + 3) * 40 + 8}; }
 static int volo(void) { return pop[P_VOL].off; }
@@ -118,10 +118,11 @@ static void anim_step(struct anim *a, u64 now) {
     else if (a->kind == A_CLOSE || a->kind == A_MIN) { e = a->kind == A_MIN ? ease(k) : k; a->cur = between(a->from, a->to, e); a->al = (int)(a->al0 * (a->kind == A_MIN ? 1 - k * k : 1 - k)); }
     else { a->cur = between(a->from, a->to, e); a->al = a->al0 + (int)((256 - a->al0) * MIN(k * 1.7f, 1.f)); } damage(reach(a)); a->done = now - a->at >= (u64)(a->genie ? 360 : ms[a->kind]) * 1000000;
 }
-static void anim_draw(surf *s, struct anim *a, bool act) {
-    if (!rect_and(reach(a), s->clip).w || !a->al) return; if (a->genie) { suck(s, &a->pic, a->from, a->to, a->bend, a->slide, a->al, RAD); return; } rect r = a->cur; int rad = MIN(RAD, MIN(r.w, r.h) / 2); static u32 cs[4 * 16 * 16];
-    shadow(s, r, SH, SHADE(act) * a->al >> 8); round_corners(s, r, rad, cs, false); zoom(s, &a->pic, r, a->al); round_corners(s, r, rad, cs, true); round_frame(s, r, rad, SEE(look.light ? 0 : 0xffffff, 0x40 * a->al >> 8));
+static void card(surf *s, const surf *p, rect r, int al, bool act) {  // a picture of a window: shadow, round corners, faded
+    int rad = MIN(RAD, MIN(r.w, r.h) / 2); static u32 cs[4 * 16 * 16]; if (rad < 1 || !p->px || !rect_and(pad(r), s->clip).w) return; shadow(s, r, SH, SHADE(act) * al >> 8); round_corners(s, r, rad, cs, false);
+    if (p->w == r.w && p->h == r.h && al >= 256) blit(s, r.x, r.y, p, (rect){0, 0, r.w, r.h}); else zoom(s, p, r, al); round_corners(s, r, rad, cs, true); round_frame(s, r, rad, SEE(look.light ? 0 : 0xffffff, 0x40 * al >> 8));
 }
+static void anim_draw(surf *s, struct anim *a, bool act) { if (!rect_and(reach(a), s->clip).w || !a->al) return; if (a->genie) suck(s, &a->pic, a->from, a->to, a->bend, a->slide, a->al, RAD); else card(s, &a->pic, a->cur, a->al, act); }
 static void ghost(struct anim *a) { if (!a) return; for (int i = 0; i < NELEM(ghosts); i++) if (!ghosts[i]) { ghosts[i] = a; return; } anim_free(a); }
 // --- messages in the corner: they slide in, stay five seconds, or as long as the mouse is on them, and leave
 static struct note { char title[64], text[136], icon[32]; u64 at, gone; float x, y; } notes[4]; static int nnotes; static u64 notet;
@@ -133,9 +134,10 @@ static bool notes_step(u64 now) {                                    // true whi
         float tx = n->gone ? 420 : 0, ty = notey(i); if (!moves) { n->x = tx; n->y = ty; } else { n->x += (tx - n->x) * k; n->y += (ty - n->y) * k; if (n->x - tx < 1 && tx - n->x < 1) n->x = tx; if (n->y - ty < 1 && ty - n->y < 1) n->y = ty; } rect r = noter(i); if (r.x != o.x || r.y != o.y) { damage(pad(o)); damage(pad(r)); } busy |= n->x != tx || n->y != ty;
         if (n->gone && n->x == tx) { damage(pad(r)); memmove(n, n + 1, (--nnotes - i) * sizeof *n); i--; busy = true; } } return busy;
 }
+static bool ov_step(u64);
 static bool motion_step(void) {                                      // moves everything on; false when all is at rest
-    u64 now = now_ns(); bool busy = nnotes && notes_step(now); for (cl *c = top; c; c = c->below) if (c->an) { anim_step(c->an, now); if (c->an->done) { anim_free(c->an); c->an = 0; } else busy = true; } for (int i = 0; i < NELEM(ghosts); i++) if (ghosts[i]) { anim_step(ghosts[i], now); if (ghosts[i]->done) { anim_free(ghosts[i]); ghosts[i] = 0; } else busy = true; }
-    static rect (*const place_[])(void) = {menur, ctxr, sr_, volp, tabs_}; for (int i = 0; i < NPOP; i++) if (pop[i].at) { float k = MIN((now - pop[i].at) / 1.3e8f, 1.f), z = 1 - k; damage(pad(place_[i]())); pop[i].al = 256 - (int)(z * z * 256); pop[i].off = (int)(z * z * 14); if (k >= 1) { pop[i].at = 0; pop[i].al = 256; pop[i].off = 0; } else busy = true; damage(pad(place_[i]())); } return busy;
+    u64 now = now_ns(); bool busy = nnotes && notes_step(now); busy |= ov_step(now); for (cl *c = top; c; c = c->below) if (c->an) { anim_step(c->an, now); if (c->an->done) { anim_free(c->an); c->an = 0; } else busy = true; } for (int i = 0; i < NELEM(ghosts); i++) if (ghosts[i]) { anim_step(ghosts[i], now); if (ghosts[i]->done) { anim_free(ghosts[i]); ghosts[i] = 0; } else busy = true; }
+    static rect (*const place_[])(void) = {menur, ctxr, sr_, volp, tabs_, screen}; for (int i = 0; i < NPOP; i++) if (pop[i].at) { float k = MIN((now - pop[i].at) / 1.3e8f, 1.f), z = 1 - k; damage(pad(place_[i]())); pop[i].al = 256 - (int)(z * z * 256); pop[i].off = (int)(z * z * 14); if (k >= 1) { pop[i].at = 0; pop[i].al = 256; pop[i].off = 0; } else busy = true; damage(pad(place_[i]())); } return busy;
 }
 // What is drawn between veil and unveil appears as far as the menu has faded in.
 static struct { u32 *px; rect r; } under; static void veil(surf *s, rect r, int i) { under.px = 0; if (pop[i].al >= 256) return; under.r = rect_and(r, s->clip); if (!under.r.w) return; under.px = malloc((u64)under.r.w * under.r.h * 4); surf u = surf_wrap(under.px, under.r.w, under.r.h, under.r.w); blit(&u, 0, 0, s, under.r); }
@@ -150,7 +152,10 @@ static const struct { const char *name, *tab, *icon, *words; } sets[] = {
 static const char *akeys[] = {"thu muc explorer o dia tep tin file manager", "cmd console shell cli dong lenh lenh", "notepad soan thao van ban note ghi chu", "ai tro ly lap trinh code assistant anthropic", "quan ly tac vu tien trinh process cpu ram memory kill end task tat chuong trinh treo lag", "cai dat thiet lap control panel tuy chinh"};
 enum { R_APP, R_SET, R_WIN, R_DIR, R_FILE, R_TEXT }; static const char *kinds[] = {"App", "Setting", "Window", "Folder", "File", "Text match"}, *chips[] = {"All", "Apps", "Settings", "Folders", "Files"};
 static struct res { int kind, idx, score; } rs[80]; static int nrs, ssel, stop_, chip; static bool sopen; static char q[200], typed[200]; static bool typed_ok; static char recent[16][300]; static int nrecent; static int cpipe = -1, cpid; static u64 cat_; static char cq[200];
-static rect sr(void) { return (rect){look.bar ? (W - MIN(640, W - 80)) / 2 : 56, H - PANEL_H - 10 - MIN(560, H - PANEL_H - 30) + pop[P_FIND].off, MIN(640, W - 80), MIN(560, H - PANEL_H - 30)}; }
+// The overview: all windows side by side on the blurred wallpaper, with the search above them. Opened by Win, or Alt twice.
+struct tile { cl *c; rect from, to, cur; surf pic; bool on, fly, asks, old; u64 closing; };                                        // on: matches what is typed; fly: comes from its place on the screen; pic: scaled down with care, made when all is at rest and again, twice a second at most, when the program has drawn (old)
+static struct { bool on, leave, due, redo, rest; int n, sel, hot; float fade, f0; u64 at, fat, made; struct tile t[32]; surf bg, under; rect list; } ov; static void ov_end(void), ov_layout(void); static bool ov_key(int, int);
+static rect sr(void) { if (ov.on && !ov.leave) return ov.list; return (rect){look.bar ? (W - MIN(640, W - 80)) / 2 : 56, H - PANEL_H - 10 - MIN(560, H - PANEL_H - 30) + pop[P_FIND].off, MIN(640, W - 80), MIN(560, H - PANEL_H - 30)}; }
 static rect sr_(void) { return sr(); }
 static int srows(void) { return (sr().h - 58) / 54; }
 static void cstop(void) { if (cpipe >= 0) { close(cpipe); cpipe = -1; kill(cpid, SIGKILL); } }
@@ -162,7 +167,8 @@ static void search_for(void) {
     if (!nw) { for (int i = 0; i < nrecent; i++) { int k = by_path(recent[i]); if (k > 0) add_res((six[k].mode & S_MT) == S_DIR ? R_DIR : R_FILE, k, 1000 - i); } for (int i = 0; i < napps; i++) add_res(R_APP, i, 500 - i); return; }
     char t[1300], fn[1300]; for (int i = 0; i < napps; i++) { fold(apps[i].name, fn, 200); sc = match_score(fn, w, nw); if (!sc && lang) { fold(T(apps[i].name), fn, 200); sc = match_score(fn, w, nw); } if (sc) add_res(R_APP, i, sc + 90); else if (i < NELEM(akeys) && (sc = match_score(akeys[i], w, nw))) add_res(R_APP, i, sc + 40); }
     for (int i = 0; i < NELEM(sets); i++) { fold(sets[i].name, fn, 200); sc = match_score(fn, w, nw); if (!sc && lang) { fold(T(sets[i].name), fn, 200); sc = match_score(fn, w, nw); } if (sc) add_res(R_SET, i, sc + 70); else if ((sc = match_score(sets[i].words, w, nw))) add_res(R_SET, i, sc + 35); }
-    for (cl *c = top; c; c = c->below) if (c->mapped) { fold(c->title, fn, 200); if ((sc = match_score(fn, w, nw))) add_res(R_WIN, c->fd, sc + 50); }
+    for (cl *c = top; c; c = c->below) if (c->mapped) {                       // by its title, or by the program it belongs to; in the overview what runs comes before what could be started
+        fold(c->title, fn, 200); sc = match_score(fn, w, nw); for (int i = 0; i < napps && !sc && c->icon[0]; i++) if (!strcmp(apps[i].icon, c->icon)) { fold(apps[i].name, fn, 200); sc = match_score(fn, w, nw); if (!sc && i < NELEM(akeys)) sc = match_score(akeys[i], w, nw) / 2; } if (sc) add_res(R_WIN, c->fd, sc + (ov.on ? 150 : 50)); }
     bool dots = *q == '.';
     for (int i = 1; i < nsix; i++) {
         const char *f = sfold + six[i].fold; if (*f == '.' && !dots) continue; if ((sc = match_score(f, w, nw)) == 0) { if (nw < 2) continue; bool any = false; for (int k = 0; k < nw && !any; k++) any = strstr(f, w[k]) != 0; if (!any) continue; index_path(i, t, sizeof t); fold(t, fn, sizeof fn); if (!(sc = match_score(fn, w, nw))) continue; sc = sc / 2 + 5; }   // several words may be spread over the folder names
@@ -171,7 +177,8 @@ static void search_for(void) {
     if (strlen(q) >= 3 && (!chip || chip == 4)) { cat_ = now_ns() + 200000000; strlcpy(cq, b, sizeof cq); fold(q, cq, sizeof cq); }
 }
 // typed holds the keys as pressed: Telex turns "wifi" into "ưìi", which finds nothing
-static void search_run(void) {
+static void search_two(void); static void search_run(void) { search_two(); if (ov.on && !ov.leave) ov_layout(); }
+static void search_two(void) {
     search_for(); if (nrs || !vi || !typed_ok || !*typed || !strcmp(typed, q)) return; char keep[sizeof q]; strlcpy(keep, q, sizeof keep); strlcpy(q, typed, sizeof q); search_for(); strlcpy(q, keep, sizeof q);
 }
 static void content_start(void) {                                    // a child scans file contents, so typing never waits for the disk
@@ -180,7 +187,7 @@ static void content_start(void) {                                    // a child 
     close(p[1]); cpipe = p[0];
 }
 static void content_read(void) { int v[32]; s64 n = read(cpipe, v, sizeof v); if (n <= 0) { close(cpipe); cpipe = -1; return; } for (int i = 0; i < n / 4; i++) { bool dup = false; for (int k = 0; k < nrs; k++) dup |= rs[k].kind >= R_DIR && rs[k].idx == v[i]; if (!dup) add_res(R_TEXT, v[i], 0); } damage(pad(sr())); }
-static void sopen_set(bool on) { if (sopen == on) return; damage(pad(sr())); sopen = on; if (on) { pop_up(P_FIND); load_apps(); q[0] = typed[0] = 0; chip = 0; search_run(); } else cstop(); damage(pad(sr())); damage(panel()); }
+static void sopen_set(bool on) { if (sopen == on) return; damage(pad(sr())); sopen = on; if (!on && ov.on) ov_end(); if (on) { pop_up(P_FIND); load_apps(); q[0] = typed[0] = 0; chip = 0; search_run(); } else cstop(); damage(pad(sr())); damage(panel()); }
 static void remember(const char *p) { int i = 0; while (i < nrecent && strcmp(recent[i], p)) i++; if (i == nrecent && nrecent < 16) nrecent++; if (i == 16) i = 15; memmove(recent + 1, recent, i * sizeof *recent); strlcpy(recent[0], p, 300); mkdir("/root/.config", 0755); int f = open("/root/.config/recent", O_WRONLY | O_CREAT | O_TRUNC, 0600); for (i = 0; i < nrecent; i++) dprintf(f, "%s\n", recent[i]); close(f); }
 static void raise(cl *);
 static void sgo(int i, bool where) {
@@ -207,7 +214,7 @@ static void draw_search(surf *s) {
     }
 }
 static bool skey(int code, int m, int ch) {                          // keyboard while the search panel is open
-    int l = strlen(q); damage(pad(sr())); damage(panel());
+    if (ov.on && !*q && ov_key(code, ch)) return true; int l = strlen(q); damage(pad(sr())); damage(panel());
     if (code == K_ESC) { if (*q) { q[0] = 0; search_run(); } else sopen_set(false); } else if (code == K_DOWN || code == K_UP) { ssel = CLAMP(ssel + (code == K_DOWN ? 1 : -1), 0, MAX(nrs - 1, 0)); if (ssel < stop_) stop_ = ssel; if (ssel >= stop_ + srows()) stop_ = ssel - srows() + 1; } else if (code == K_TAB) { chip = (chip + (m & MOD_SHIFT ? NELEM(chips) - 1 : 1)) % NELEM(chips); search_run(); } else if (ch == '\n') sgo(ssel, m & MOD_CTRL);
     else if (code == K_BS) { if (m & MOD_CTRL) l = 0; else if (l) do l--; while (l && (q[l] & 0xc0) == 0x80); q[l] = 0; search_run(); } else if (ch >= 32 && !(m & (MOD_CTRL | MOD_ALT)) && l < 190) { l += utf8_put(q + l, ch); q[l] = 0; search_run(); } return true;
 }
@@ -243,13 +250,69 @@ static void sw_draw(surf *s) {
         icon_draw(s, r.x + 11, r.y + 9, 20, sw.w[i]->icon[0] ? sw.w[i]->icon : "file"); surf t = surf_clip(*s, (rect){r.x, r.y, r.w - 12, r.h}); text(&t, f_sans, 13, r.x + 38, r.y + 24, C_TEXT, sw.w[i]->title); surf *m = &sw.pic[i]; if (m->px) blit(s, r.x + (r.w - m->w) / 2, r.y + 34 + (r.h - 42 - m->h) / 2, m, (rect){0, 0, m->w, m->h}); }
 }
 static struct { int k, step; u64 t; bool shown; } bye; static void bye_draw(surf *); static rect byer(void);
+static void send(cl *, msg); static void vol_open(bool);
+// --- the overview
+static rect ov_field(void) { int w = MIN(560, W - 80); return (rect){(W - w) / 2, 34, w, 44}; }
+static int ov_apps(void) { return MIN(napps, (W - 60) / 104); } static rect ov_app(int i) { return (rect){(W - ov_apps() * 104) / 2 + i * 104, H - 122, 104, 100}; }
+static rect ov_x(struct tile *t) { return (rect){t->cur.x + t->cur.w - 16, t->cur.y - 14, 30, 30}; }
+static bool ov_seen(cl *c) { if (c->min) return false; for (cl *o = top; o && o != c; o = o->below) if (o->mapped && !o->min && (o->smax || o->sfull)) return false; return true; }      // not behind a window that covers all
+static void ov_layout(void) {                                        // the columns that leave the most room for each window
+    int n = 0; for (int i = 0; i < ov.n; i++) { struct tile *t = &ov.t[i]; bool was = t->on; t->on = !*q; for (int k = 0; k < nrs && !t->on; k++) t->on = rs[k].kind == R_WIN && rs[k].idx == t->c->fd; if (t->on) n++; if (t->on && !was) t->cur.w = 0; }
+    rect a = {40, 104, W - 80, *q ? MIN(H / 4, 260) : H - 104 - 140}; int best = 1, cw = 0, ch = 0, i = 0; float most = 0; for (int k = 1; k <= n; k++) { int r = (n + k - 1) / k, w = a.w / k, h = a.h / r; float z = MIN((w - 36) / 16.f, (h - 62) / 10.f); if (z > most) { most = z; best = k; cw = w; ch = h; } } ch = MIN(ch, 500); cw = MIN(cw, (ch - 62) * 9 / 5 + 36);
+    int rows = n ? (n + best - 1) / best : 0, y0 = a.y + (a.h - rows * ch) / 2; for (int k = 0; k < ov.n; k++) { struct tile *t = &ov.t[k]; if (!t->on) continue; int row = i / best, in = MIN(best, n - row * best), x = a.x + (a.w - in * cw) / 2 + i % best * cw, y = y0 + row * ch, w = MAX(t->c->s.w, 1), h = MAX(t->c->s.h, 1); float z = MIN(MIN((float)(cw - 36) / w, (float)(ch - 62) / h), 1.f); w = MAX((int)(w * z), 24); h = MAX((int)(h * z), 24);
+        t->to = (rect){x + (cw - w) / 2, y + 14 + (ch - 48 - h) / 2, w, h}; t->from = t->cur.w ? t->cur : small(t->to, .85f); i++; }
+    int y = n ? a.y + a.h + 8 : 104, w = MIN(720, W - 60); ov.list = *q ? (rect){(W - w) / 2, y, w, H - y - 24} : (rect){W / 2, H, 0, 0}; if (ov.sel >= ov.n) ov.sel = ov.n - 1; ov.at = now_ns(); ov.rest = false; damage(screen());
+}
+static void ov_open(void) {
+    if (ov.on || fx.on || bye.step || drag || sw.on) return; for (cl *c = top; c; c = c->below) if (c->startfull) return; close_menus(); sopen_set(false); vol_open(false); memset(&ov, 0, sizeof ov); ov.hot = ov.sel = -1; ov.on = ov.due = true;
+    for (int k = 0; k < 2; k++) for (cl *c = top; c; c = c->below) if (c->mapped && c->min == k && ov.n < 32) { struct tile *t = &ov.t[ov.n++]; if (c->an) { anim_free(c->an); c->an = 0; } t->c = c; t->on = true; t->fly = ov_seen(c); if (t->fly) t->cur = c->r; }
+    if (ov.n) ov.sel = 0; ov.bg = surf_new(W, H); ov.under = surf_new(W, H); blit(&ov.bg, 0, 0, &glass, screen()); fill(&ov.bg, screen(), SEE(look.light ? look.panel : look.bg, sheer ? 0x90 : 0xff));
+}
+static void ov_end(void) { if (ov.leave) return; ov.leave = ov.due = true; damage(screen()); }
+static void ov_gone(cl *c) { for (int i = 0; i < ov.n && ov.on; i++) if (ov.t[i].c == c) { free(ov.t[i].pic.px); memmove(&ov.t[i], &ov.t[i + 1], (--ov.n - i) * sizeof *ov.t); if (ov.sel > i) ov.sel--; ov.hot = -1; ov.redo = true; break; } }
+static void ov_go(cl *c) { sopen_set(false); raise(c); }
+static void ov_close(struct tile *t) { send(t->c, (msg){.type = M_CLOSE}); t->closing = now_ns(); t->asks = false; damage(pad(t->cur)); }
+static void compose(rect); static bool still;                        // still: a picture for a screenshot or the overview, without the pointer and not shown
+static void ov_free(void) { for (int i = 0; i < ov.n; i++) free(ov.t[i].pic.px); free(ov.bg.px); free(ov.under.px); ov.on = ov.leave = false; ov.n = 0; pop[P_OVER].al = 256; damage(screen()); }
+static bool ov_step(u64 now) {                                       // true while something moves
+    if (!ov.on) return false; if (ov.redo) { ov.redo = false; if (!ov.leave) search_run(); }
+    if (ov.due) {                                                    // all windows are where they belong now: the desktop as it is goes below the veil
+        ov.due = ov.on = false; still = true; compose(screen()); still = false; ov.on = true; memcpy(ov.under.px, back.px, (u64)W * H * 4); now = now_ns(); ov.f0 = ov.fade; ov.fat = now;
+        if (!ov.leave) sopen_set(true); else { for (int i = 0; i < ov.n; i++) { struct tile *t = &ov.t[i]; t->from = t->cur; t->fly = ov_seen(t->c); t->to = t->fly ? t->c->r : t->cur; } ov.at = now; ov.rest = false; } }
+    float k = moves ? CLAMP((s64)(now - ov.at) / 2.4e8f, 0.f, 1.f) : 1, f = moves ? CLAMP((s64)(now - ov.fat) / 2e8f, 0.f, 1.f) : 1, z = 1 - k; for (int i = 0; i < ov.n; i++) { struct tile *t = &ov.t[i]; if (t->on) t->cur = between(t->from, t->to, 1 - z * z * z); if (t->closing && now - t->closing > 2000000000ull) { t->closing = 0; t->asks = true; damage(screen()); } }
+    ov.fade = ov.f0 + ((ov.leave ? 0 : 1) - ov.f0) * f; pop[P_OVER].al = (int)(ov.fade * 256); if (!ov.rest) damage(screen()); if (k < 1 || f < 1) return true; ov.rest = true;
+    if (ov.leave) { ov_free(); return false; }
+    for (int i = 0; i < ov.n; i++) { struct tile *t = &ov.t[i]; bool fits = t->pic.w == t->to.w && t->pic.h == t->to.h; if (!t->on || !t->c->s.px || (fits && (!t->old || now - ov.made < 500000000))) continue; t->old = false; ov.made = now; free(t->pic.px); t->pic = surf_new(t->to.w, t->to.h); surf_scale(&t->pic, &t->c->s); damage(t->to); return true; } return false;      // one at a time, so that nothing waits
+}
+static int ov_wait(int ms) { for (int i = 0; i < ov.n && ov.on; i++) if (ov.t[i].closing || ov.t[i].old) return MIN(ms, 200); return ms; }
+static int ov_at(int x, int y) {                                     // 100 + i: the x of tile i, 200 + i: an app
+    for (int i = 0; i < ov.n; i++) if (ov.t[i].on && rect_has(ov_x(&ov.t[i]), x, y)) return 100 + i; for (int i = 0; i < ov.n; i++) { rect r = ov.t[i].cur; r.h += 34; if (ov.t[i].on && rect_has(r, x, y)) return i; } if (!*q) for (int i = 0; i < ov_apps(); i++) if (rect_has(ov_app(i), x, y)) return 200 + i; return -1; }
+static void ov_mark(int h) { if (h < 0) return; damage(h >= 200 ? ov_app(h - 200) : pad(ov.t[h % 100].cur)); }
+static void ov_motion(void) { if (ov.leave) return; static bool in; bool now = *q && rect_has(ov.list, mx, my); if (now || in) damage(ov.list); in = now; int h = now ? -1 : ov_at(mx, my); if (h == ov.hot) return; ov_mark(ov.hot); ov.hot = h; ov_mark(h); if (h >= 0 && h < 200) { ov_mark(ov.sel); ov.sel = h % 100; } }
+static bool ov_press(int b) {                                        // false: the list of results takes it
+    if (ov.leave) return true; if (*q && rect_has(ov.list, mx, my)) return false; int h = ov_at(mx, my); if (h >= 200) { char **a = apps[h - 200].argv; sopen_set(false); launch(a); } else if (h >= 100 || (h >= 0 && b == 2)) ov_close(&ov.t[h % 100]); else if (h >= 0) { if (!b) ov_go(ov.t[h].c); } else if (!rect_has(ov_field(), mx, my)) sopen_set(false); return true; }
+static bool ov_key(int code, int ch) {                               // nothing is typed yet: the keys choose a window
+    if (!ov.n || ov.leave) return ch == 10; int s = CLAMP(ov.sel, 0, ov.n - 1); if (ch == 10) { ov_go(ov.t[s].c); return true; } if (code == K_DEL) { ov_close(&ov.t[s]); return true; } int dx = (code == K_RIGHT) - (code == K_LEFT), dy = (code == K_DOWN) - (code == K_UP); if (code == K_TAB) ov.sel = (s + (mods & MOD_SHIFT ? ov.n - 1 : 1)) % ov.n; else if (!dx && !dy) return false;
+    else if (dx) ov.sel = CLAMP(s + dx, 0, ov.n - 1); else { rect a = ov.t[s].to; int best = 1 << 30; for (int i = 0; i < ov.n; i++) { rect r = ov.t[i].to; int v = (r.y + r.h / 2 - a.y - a.h / 2) * dy, u = r.x + r.w / 2 - a.x - a.w / 2; if (u < 0) u = -u; if (v > 40 && v * 3 + u < best) { best = v * 3 + u; ov.sel = i; } } } ov_mark(s); ov_mark(ov.sel); return true; }
+static void ov_draw(surf *s, rect d) {
+    int a = (int)(ov.fade * 256); if (a >= 256) blit(s, d.x, d.y, &ov.bg, d); else for (int y = d.y; y < d.y + d.h; y++) { u32 *o = s->px + (s64)y * s->stride, *p = ov.bg.px + (s64)y * W, *u = ov.under.px + (s64)y * W; for (int x = d.x; x < d.x + d.w; x++) o[x] = 0xff000000 | (((p[x] & 0xff00ff) * a + (u[x] & 0xff00ff) * (256 - a)) >> 8 & 0xff00ff) | (((p[x] & 0xff00) * a + (u[x] & 0xff00) * (256 - a)) >> 8 & 0xff00); }
+    cl *ord[64]; int n = 0; for (cl *c = top; c && n < 64; c = c->below) if (c->mapped) ord[n++] = c;
+    while (n--) for (int i = 0; i < ov.n; i++) if (ov.t[i].c == ord[n] && ov.t[i].on) {
+        struct tile *t = &ov.t[i]; rect r = t->cur, l = {r.x + r.w / 2 - MAX(r.w, 170) / 2, r.y + r.h + 6, MAX(r.w, 170), 28}; if (!rect_and(pad(rect_or(r, l)), d).w) continue; bool me = i == ov.sel && !*q && !ov.leave;
+        card(s, t->pic.w == r.w && t->pic.h == r.h ? &t->pic : &t->c->s, r, t->fly ? 256 : a, true); if (t->closing) round_rect(s, r, MIN(RAD, r.h / 2), SEE(look.bg, 0xa0 * a >> 8)); if (me) for (int k = 2; k < 5; k++) round_frame(s, (rect){r.x - k, r.y - k, r.w + 2 * k, r.h + 2 * k}, RAD + k, SEE(C_ACC, 0xff * a >> 8)); if (ov.leave && t->fly) continue;
+        const char *nm = t->asks ? T("It wants an answer. Click to see it.") : t->c->title; int tw = MIN(text_w(f_bold, 13, nm, -1), l.w - 26), x = l.x + (l.w - tw - 26) / 2; veil(s, l, P_OVER); icon_draw(s, x, l.y + 4, 20, t->c->icon[0] ? t->c->icon : "file"); surf z = surf_clip(*s, (rect){x + 26, l.y, tw + 1, l.h}); text(&z, f_bold, 13, x + 26, l.y + 19, t->asks ? C_ACC : t->c->min ? C_DIM : C_TEXT, nm); unveil(s, P_OVER);
+        rect b = ov_x(t); bool h = ov.hot == 100 + i; int cx = b.x + 15, cy = b.y + 15; u32 k = h ? 0xffffffff : C_TEXT; veil(s, b, P_OVER); round_rect(s, (rect){b.x + 2, b.y + 2, 26, 26}, 13, h ? C_RED : C_CARD); round_frame(s, (rect){b.x + 2, b.y + 2, 26, 26}, 13, HI(0x40)); line(s, cx - 4, cy - 4, cx + 4, cy + 4, 1.6f, k); line(s, cx + 4, cy - 4, cx - 4, cy + 4, 1.6f, k); unveil(s, P_OVER); }
+    rect b = ov_field(); if (rect_and(pad(b), d).w) { veil(s, pad(b), P_OVER); round_rect(s, b, 22, SEE(C_FIELD, sheer ? 0xe8 : 0xff)); round_frame(s, b, 22, *q ? C_ACC : HI(0x38)); icon_draw(s, b.x + 12, b.y + 9, 26, "search"); surf z = surf_clip(*s, (rect){b.x + 46, b.y, b.w - 64, b.h}); int tw = text_w(f_sans, 15, q, -1), off = MAX(tw - (b.w - 70), 0);
+        if (*q) text(&z, f_sans, 15, b.x + 48 - off, b.y + 27, C_TEXT, q); else text(&z, f_sans, 15, b.x + 55, b.y + 27, C_DIM, T("Search windows, apps, files and settings")); fill(&z, (rect){b.x + 48 + tw - off + 1, b.y + 12, 1, 20}, C_TEXT); unveil(s, P_OVER); }
+    if (*q) { if (!ov.leave && rect_and(pad(ov.list), d).w) draw_search(s); return; } if (!ov.n) { const char *t = T("No open windows"); text(s, f_sans, 16, (W - text_w(f_sans, 16, t, -1)) / 2, H / 2 - 20, SEE(C_DIM, 0xff * a >> 8), t); }
+    rect strip = {0, H - 122, W, 100}; if (rect_and(strip, d).w) { veil(s, strip, P_OVER); for (int i = 0; i < ov_apps(); i++) { rect r = ov_app(i); if (ov.hot == 200 + i) round_rect(s, (rect){r.x + 4, r.y, r.w - 8, r.h - 8}, 12, HI(0x20)); icon_any(s, r.x + 29, r.y + 12, 46, apps[i].icon); const char *t = T(apps[i].name); int tw = MIN(text_w(f_sans, 12, t, -1), r.w - 12); surf z = surf_clip(*s, (rect){r.x + 6, r.y, r.w - 12, r.h}); text(&z, f_sans, 12, r.x + (r.w - tw) / 2, r.y + 78, C_TEXT, t); } unveil(s, P_OVER); }
+}
 // Pictures are put together shortly before the beam has left the screen and copied right behind it: nothing is torn, and what changes twice between two pictures is drawn once.
 static rect out[16]; static int nout, fbfd = -1; static u64 cost = 2000000;
 static void show(rect d) { for (int y = d.y; y < d.y + d.h; y++) { u32 *o = fb.px + (s64)y * fb.stride + d.x, *i = back.px + (s64)y * back.stride + d.x; if (bgr) memcpy(o, i, d.w * 4); else for (int x = 0; x < d.w; x++) o[x] = (i[x] & 0xff00ff00) | (i[x] >> 16 & 255) | (i[x] & 255) << 16; } }
 static u64 beat(void) { u64 v[2]; return fx.on || ioctl(fbfd, 0x46f0, v) < 0 ? 0 : v[0]; }           // 0: no known screen, draw at once
-static bool still;                                                   // a picture for a screenshot: no pointer, not shown
 static void compose(rect d) {
-    surf s = surf_clip(back, d); cl *ord[64]; int n = 0; cl *act = active();
+    surf s = surf_clip(back, d); if (ov.on) { ov_draw(&s, d); goto above; } cl *ord[64]; int n = 0; cl *act = active();
     for (cl *c = top; c && n < 64; c = c->below) if (c->mapped && (!c->min || c->an)) { ord[n++] = c; if (c->an) continue; rect i = rect_and(d, (rect){c->r.x, c->r.y, MIN(c->r.w, c->s.w), MIN(c->r.h, c->s.h)}); if (i.w == d.w && i.h == d.h && (c->smax || c->sfull || (d.y >= c->r.y + (c->bare ? RAD : 0) && d.y + d.h <= c->r.y + c->r.h - RAD) || (d.x >= c->r.x + RAD && d.x + d.w <= c->r.x + c->r.w - RAD))) goto covered; }   // nothing below is visible
     blit(&s, d.x, d.y, &wall, d);
     if (base) blit(&s, d.x, d.y, &base->s, rect_and(d, (rect){0, 0, base->s.w, base->s.h}));
@@ -271,6 +334,7 @@ covered:
     if (sopen && rect_and(pad(sr()), d).w) { veil(&s, pad(sr()), P_FIND); draw_search(&s); unveil(&s, P_FIND); }
     if (menu) { rect m = menur(); if (rect_and(pad(m), d).w) { veil(&s, pad(m), P_MENU); draw_rows(&s, m, napps + 3, 40, mname, micon); unveil(&s, P_MENU); } }
     if (ctx) { rect m = ctxr(); if (rect_and(pad(m), d).w) { veil(&s, pad(m), P_CTX); draw_rows(&s, m, nctx, 32, cname, 0); unveil(&s, P_CTX); } }
+above:
     if (sw.shown && rect_and(pad(swr(-1)), d).w) { veil(&s, pad(swr(-1)), P_TABS); sw_draw(&s); unveil(&s, P_TABS); } for (int i = 0; i < nnotes; i++) note_draw(&s, i);
     if (warn.pid && rect_and(pad(wr()), d).w) draw_warn(&s); if (bye.shown && rect_and(pad(byer()), d).w) bye_draw(&s);
     if (fx.on) return;                                               // the effect puts it on the screen
@@ -285,9 +349,9 @@ static void send(cl *c, msg m) { if (c) { struct iovec v = {&m, sizeof m}; struc
 static void importance(cl *c, int nice) { if (!c) return; u32 cr[3] = {0}, l = 12; SC(55, c->fd, 1, 17, cr, &l, 0); if (cr[0] > 1) SC(141, 0, cr[0], nice, 0, 0, 0); }   // the window in front gets the processor before the others
 static void to_desk(void) { cl *o = active(); if (!base || ondesk) return; ondesk = true; if (o && o != base) { send(o, (msg){.type = M_FOCUS}); importance(o, 0); damage(outer(o)); } send(base, (msg){.type = M_FOCUS, .a = 1}); damage(panel()); }
 static void raise(cl *c) {
-    cl *o = active(); if (o == c && !c->min) return; ondesk = false; bool hid = c->min;
+    cl *o = active(); if (o == c && !c->min) return; if (ov.on) sopen_set(false); ondesk = false; bool hid = c->min;
     for (cl **p = &top; *p; p = &(*p)->below) if (*p == c) { *p = c->below; break; }
-    c->below = top; top = c; c->min = false; if (hid) { c->an = anim_new(c, c->born ? A_UNMIN : A_OPEN, true); c->born = true; } if (o) { send(o, (msg){.type = M_FOCUS}); importance(o, 0); if (o != base) damage(outer(o)); } importance(c, -5); send(c, (msg){.type = M_FOCUS, .a = 1}); damage(outer(c)); damage(panel());
+    c->below = top; top = c; c->min = false; if (hid && ov.on) c->born = true; else if (hid) { c->an = anim_new(c, c->born ? A_UNMIN : A_OPEN, true); c->born = true; } if (o) { send(o, (msg){.type = M_FOCUS}); importance(o, 0); if (o != base) damage(outer(o)); } importance(c, -5); send(c, (msg){.type = M_FOCUS, .a = 1}); damage(outer(c)); damage(panel());
 }
 // A new size waits until the program has drawn it: frame and content change in the same picture, and a slow program is asked for the next size when it is done with the last one.
 static void apply(cl *c, rect r) {
@@ -307,7 +371,7 @@ static int late(int ms) { u64 t = now_ns(); for (cl *c = top; c; c = c->below) i
 static void fullscreen(cl *c, bool on) { if (c->full == on) return; if (on) c->before = c->r; c->full = on; place(c, on ? (rect){0, 0, W, H} : c->before); }
 static void maximize(cl *c) { if (c->full) return; if (c->max) { c->max = false; place(c, c->old); } else { c->old = c->r; c->max = true; place(c, (rect){0, th(c), W, H - PANEL_H - th(c)}); } }
 static void minimize(cl *c) { damage(outer(c)); damage(panel()); struct anim *a = anim_new(c, A_MIN, true); c->min = true; c->an = a; cl *n = active(); send(c, (msg){.type = M_FOCUS}); importance(c, 0); if (n) { importance(n, -5); send(n, (msg){.type = M_FOCUS, .a = 1}); if (n != base) damage(outer(n)); } }
-static void drop(cl *c) { sw_gone(c); if (c->mapped && !c->min && c != base) ghost(anim_new(c, A_CLOSE, c == active())); else if (c->an) { damage(reach(c->an)); anim_free(c->an); } if (c == base) { base = 0; ondesk = false; baseat = now_ns() + 500000000; damage(screen()); } if (ctxc == c) { ctxc = 0; ctx = false; } damage(outer(c)); damage(panel()); for (cl **p = &top; *p; p = &(*p)->below) if (*p == c) { *p = c->below; break; } if (c->map) munmap(c->map, c->maplen); if (c->nmap) munmap(c->nmap, c->nlen); close(c->fd); if (drag == c) drag = 0; if (grab == c) grab = 0; free(c); cl *n = active(); if (n) { importance(n, -5); send(n, (msg){.type = M_FOCUS, .a = 1}); if (n != base) damage(outer(n)); } }
+static void drop(cl *c) { sw_gone(c); ov_gone(c); if (c->mapped && !ov.on && !c->min && c != base) ghost(anim_new(c, A_CLOSE, c == active())); else if (c->an) { damage(reach(c->an)); anim_free(c->an); } if (c == base) { base = 0; ondesk = false; baseat = now_ns() + 500000000; damage(screen()); } if (ctxc == c) { ctxc = 0; ctx = false; } damage(outer(c)); damage(panel()); for (cl **p = &top; *p; p = &(*p)->below) if (*p == c) { *p = c->below; break; } if (c->map) munmap(c->map, c->maplen); if (c->nmap) munmap(c->nmap, c->nlen); close(c->fd); if (drag == c) drag = 0; if (grab == c) grab = 0; free(c); cl *n = active(); if (n) { importance(n, -5); send(n, (msg){.type = M_FOCUS, .a = 1}); if (n != base) damage(outer(n)); } }
 static void set_glass(void) { surf a = surf_new(W / 6, H / 6), b = surf_new(W / 6, H / 6); surf_scale(&a, &wall); surf_blur(&b, &a, 5); surf_scale(&glass, &b); free(a.px); free(b.px); damage(screen()); }
 static void set_wall(const char *p) {
     surf i; if (*p && *p != ':' && image_load(p, &i)) { surf_scale(&wall, &i); free(i.px); set_glass(); return; }
@@ -320,14 +384,14 @@ static void set_wall(const char *p) {
 }
 // A screenshot: the picture as it is now, menus included, goes to `shot`, which covers the screen with it.
 static void close_menus(void); static void capture(void) {
-    static u64 last; if (fx.on || bye.step || now_ns() - last < 700000000) return; for (cl *c = top; c; c = c->below) if (c->startfull) return; last = now_ns(); u64 n = (u64)W * H * 4; int f = open("/run/shot", O_RDWR | O_CREAT | O_TRUNC, 0600); if (f < 0) return; if (ftruncate(f, n) >= 0) { still = true; compose(screen()); still = false; damage(screen());
+    static u64 last; if (fx.on || bye.step || now_ns() - last < 700000000) return; for (cl *c = top; c; c = c->below) if (c->startfull) return; if (ov.leave) ov_free(); last = now_ns(); u64 n = (u64)W * H * 4; int f = open("/run/shot", O_RDWR | O_CREAT | O_TRUNC, 0600); if (f < 0) return; if (ftruncate(f, n) >= 0) { still = true; compose(screen()); still = false; damage(screen());
         u32 *p = mmap(0, n, 3, 1, f, 0); if ((s64)p > 0 || (s64)p < -4096) { memcpy(p, back.px, n); munmap(p, n); static char w[12], h[12]; snprintf(w, 12, "%d", W); snprintf(h, 12, "%d", H); char *a[] = {"shot", "/run/shot", w, h, 0}; launch(a); } } close(f); close_menus(); sopen_set(false); vol_open(false); sw_end(false);
 }
 // Switching off or restarting: windows are asked to close, which lets them save; what does not close is shown to the user. Then the curtain falls, every program gets a
 // second to finish, and the kernel saves the files and stops the drive, Wi-Fi and sound before the power goes.
 static rect byer(void) { return (rect){(W - 460) / 2, H / 2 - 110, 460, 190}; } static rect byeb(int i) { rect r = byer(); return (rect){r.x + 20 + i * 214, r.y + r.h - 54, 206, 36}; }
 static void power(int k) {
-    sw_end(false); if (k == 0) { fill(&fb, (rect){0, 0, W, H}, 0xff000000); SC(169, 0xfee1dead, 672274793, 0xd000fce2, 0, 0, 0); struct input e[64]; while (read(inp, e, sizeof e) > 0) {} mods = btn = 0; damage(screen()); return; }
+    sw_end(false); sopen_set(false); if (k == 0) { fill(&fb, (rect){0, 0, W, H}, 0xff000000); SC(169, 0xfee1dead, 672274793, 0xd000fce2, 0, 0, 0); struct input e[64]; while (read(inp, e, sizeof e) > 0) {} mods = btn = 0; damage(screen()); return; }
     if (bye.step) return; bye.k = k; bye.step = 1; bye.shown = false; bye.t = now_ns(); for (cl *c = top; c; c = c->below) if (c->mapped) send(c, (msg){.type = M_CLOSE});
 }
 static void bye_press(void) { for (int i = 0; i < 2; i++) if (rect_has(byeb(i), mx, my)) { damage(screen()); bye.shown = false; bye.step = i ? 0 : 2; } }
@@ -349,10 +413,14 @@ static void close_menus(void) { if (menu) { rect m = menur(); damage(pad(m)); } 
 static void open_menu(void) { load_apps(); bool o = menu; close_menus(); menu = !o; if (menu) pop_up(P_MENU); rect m = menur(); damage(pad(m)); }
 static int edges(cl *c, int x, int y) { if (c->max || c->full) return 0; rect f = frame(c), g = {f.x - 7, f.y - 7, f.w + 14, f.h + 14}; if (!rect_has(g, x, y) || (rect_has((rect){f.x + 3, f.y + 3, f.w - 6, f.h - 6}, x, y))) return 0; bool side = x < f.x + 3 || x >= f.x + f.w - 3, ends = y < f.y + 3 || y >= f.y + f.h - 3; return (x < f.x + (ends ? 16 : 3) ? 1 : 0) | (x >= f.x + f.w - (ends ? 16 : 3) ? 2 : 0) | (y < f.y + (side ? 16 : 3) ? 4 : 0) | (y >= f.y + f.h - (side ? 16 : 3) ? 8 : 0); }
 static cl *at(int, int, int *); static void look_edge(void) {                                        // the pointer shows what it would pull
-    int e = 0; if (drag) e = dragmode; else if (!btn && !sw.on && !bye.shown && !(warn.pid && rect_has(wr(), mx, my)) && !(sopen && rect_has(sr(), mx, my)) && !(menu && rect_has(menur(), mx, my)) && !(ctx && rect_has(ctxr(), mx, my)) && !(vopen && rect_has(volp(), mx, my)) && !rect_has(panel(), mx, my)) { cl *c = at(mx, my, &e); if (c && !e && my >= c->r.y) e = c->look; } else if (grab) e = grab->look; if (e != shape) { shape = e; damage(curs()); }
+    int e = 0; if (drag) e = dragmode; else if (!btn && !sw.on && !ov.on && !bye.shown && !(warn.pid && rect_has(wr(), mx, my)) && !(sopen && rect_has(sr(), mx, my)) && !(menu && rect_has(menur(), mx, my)) && !(ctx && rect_has(ctxr(), mx, my)) && !(vopen && rect_has(volp(), mx, my)) && !rect_has(panel(), mx, my)) { cl *c = at(mx, my, &e); if (c && !e && my >= c->r.y) e = c->look; } else if (grab) e = grab->look; if (e != shape) { shape = e; damage(curs()); }
 }
 static cl *at(int x, int y, int *e) { *e = 0; for (cl *c = top; c; c = c->below) { if (!c->mapped || c->min) continue; if ((*e = edges(c, x, y)) || rect_has(frame(c), x, y)) return c; } return 0; }
 static void ctx_open(cl *c) { close_menus(); ctxc = c; nctx = 3; ctxi[0] = !c ? "Task Manager" : c->min || c->max ? "Restore" : "Maximize"; ctxi[1] = c ? "Minimize" : "Settings"; ctxi[2] = c ? "Close" : "Terminal"; ctx = true; ctxx = mx; ctxy = my; pop_up(P_CTX); damage(pad(ctxr())); }
+static bool alone; static int tapped; static u64 tapat, downat;      // alone: a modifier is down and nothing else was pressed
+static void tap(int m) {                                             // pressed for itself: Win opens the overview, or Alt twice; either closes it
+    u64 t = now_ns(); if (!alone || (m == MOD_ALT && t - downat > 400000000)) { tapped = 0; return; } if (ov.on && !ov.leave) { sopen_set(false); tapped = 0; return; }
+    if (m == MOD_SUPER || (tapped && t - tapat < 400000000)) { tapped = 0; if (ov.on) ov_free(); ov_open(); return; } tapped = m; tapat = t; }
 static bool pair;                                                    // Ctrl and Shift are down and nothing else was pressed: letting go switches Telex
 static void press(int b) {
     if (bye.shown) { bye_press(); return; } if (bye.step > 1) return;
@@ -360,6 +428,7 @@ static void press(int b) {
     bool dbl = now_ns() - lastclick < 400000000 && lx - mx < 5 && mx - lx < 5 && ly - my < 5 && my - ly < 5; lastclick = dbl ? 0 : now_ns(); lx = mx; ly = my;
     if (warn.pid && rect_has(wr(), mx, my)) { if (warn.closed) warn.pid = 0; else for (int i = 0; i < 2; i++) if (rect_has(wb(i), mx, my)) { kill(warn.pid, i ? SIGCONT : SIGKILL); warn.pid = 0; break; } damage(screen()); return; }
     for (int i = 0; i < nnotes; i++) if (rect_has(noter(i), mx, my)) { notes[i].gone = now_ns(); return; }
+    if (ov.on && ov_press(b)) return;
     if (menu) { rect m = menur(); if (rect_has(m, mx, my)) { int i = (my - m.y - 4) / 40; close_menus(); if (i >= napps) { if (i < napps + 3) power(i - napps); } else if (i >= 0) launch(apps[i].argv); return; } }
     if (ctx) { rect m = ctxr(); if (rect_has(m, mx, my)) { int i = (my - m.y - 4) / 32; cl *c = ctxc; close_menus(); if (c) { if (i == 0) { if (c->min) raise(c); else { raise(c); maximize(c); } } if (i == 1 && !c->min) minimize(c); if (i == 2) send(c, (msg){.type = M_CLOSE}); } else if (i < 3) { char *a[] = {(char *[]){"tasks", "settings", "term"}[i], 0}; launch(a); } return; } }
     if (sopen) { rect m = sr(); if (rect_has(m, mx, my)) { int x = m.x + 14; if (my < m.y + 46) for (int i = 0; i < NELEM(chips); i++) { int w = text_w(f_sans, 13, T(chips[i]), -1) + 26; if (mx >= x && mx < x + w) { chip = i; search_run(); damage(pad(m)); } x += w + 8; } else if (my >= m.y + 50) sgo(stop_ + (my - m.y - 50) / 54, b == 1); return; } if (!rect_has(sbox(), mx, my)) { sopen_set(false); if (!rect_has(panel(), mx, my)) return; } }
@@ -387,7 +456,7 @@ static void motion(void) {
         cl *c = drag; if (!dragmode) { if (c->max) { c->max = false; rect r = c->old; r.x = mx - r.w / 2; r.y = my + (c->bare ? -16 : 16); ox = mx - r.x; oy = my - r.y; place(c, r); } rect n = c->wait ? c->want : c->r; n.x = mx - ox; n.y = CLAMP(my - oy, th(c), H - PANEL_H - (c->bare ? 30 : 0)); place(c, n); }
         else { rect r = dr0; int dx = mx - ox, dy = my - oy, lw = MAX(c->minw, 200), lh = MAX(c->minh, 100); if (dragmode & 1) { dx = MIN(dx, r.w - lw); r.x += dx; r.w -= dx; } if (dragmode & 2) r.w = MAX(r.w + dx, lw); if (dragmode & 4) { dy = MIN(MAX(dy, th(c) - r.y), r.h - lh); r.y += dy; r.h -= dy; } if (dragmode & 8) r.h = MAX(r.h + dy, lh); pull(c, r, dragmode); } return;
     }
-    if (sw.shown) { int i = sw_at(mx, my); if (i >= 0) sw_pick(i); return; }
+    if (sw.shown) { int i = sw_at(mx, my); if (i >= 0) sw_pick(i); return; } if (ov.on) { ov_motion(); return; }
     int e = 0; cl *c = grab ? grab : (sopen && rect_has(sr(), mx, my)) || rect_has(panel(), mx, my) ? 0 : at(mx, my, &e); if (c && (grab || (!e && my >= c->r.y))) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn});
     static bool onb; bool nb = (!c || c == base) && base && !rect_has(panel(), mx, my) && !(sopen && rect_has(sr(), mx, my)) && !(menu && rect_has(menur(), mx, my)) && !(ctx && rect_has(ctxr(), mx, my)); if (grab == base) onb = base; else { if (nb || onb) send(base, (msg){.type = M_MOUSE, .s = {mods}, .a = nb ? mx : -1, .b = nb ? my : -1, .c = nb ? btn : 0}); onb = nb; }
     static rect hov; rect h = {0, 0, 0, 0}; if (menu && rect_has(menur(), mx, my)) h = menur(); else if (ctx && rect_has(ctxr(), mx, my)) h = ctxr(); else if (warn.pid && rect_has(wr(), mx, my)) h = wr(); else if (sopen && rect_has(sr(), mx, my)) h = sr(); else if (rect_has(panel(), mx, my)) h = panel(); else if (c && my < c->r.y) { rect f = frame(c); h = (rect){f.x, f.y, f.w, TITLE_H}; } damage(hov); damage(h); hov = h;
@@ -398,17 +467,17 @@ static void deliver(cl *a, msg k) { if (sopen) { if (k.d) skey(k.a, k.b, k.c); }
 static bool num = true;                                              // Num Lock
 static void lights(void) { struct input e = {.type = 17, .code = 0, .val = (num ? 1 : 0) | (caps ? 2 : 0)}; write(inp, &e, sizeof e); }
 static void key(int code, int val) {
-    static const char lo[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ", up[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 "; static bool super_used;
+    static const char lo[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ", up[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
     int m = code == 42 || code == 54 ? MOD_SHIFT : code == 29 || code == 97 ? MOD_CTRL : code == 56 || code == 100 ? MOD_ALT : code == 125 || code == 126 ? MOD_SUPER : 0;
-    if (m) { if (val == 1) pair = (mods | m) == (MOD_CTRL | MOD_SHIFT); else if (!val) { if (pair) { vi = !vi; nraw = nshown = 0; damage(panel()); } pair = false; } if (val) mods |= m; else mods &= ~m; if (m == MOD_ALT && !val) sw_end(true); if (m == MOD_SUPER) { if (val == 1) super_used = false; else if (!val && !super_used) { sopen_set(false); open_menu(); } } return; }
-    if (val) pair = false; if (code >= 113 && code <= 115) { if (val && vol >= 0) { vol_look(); if (code == 113) { if (val == 1) vol_set(vol, !vmute); } else vol_set(vol + (code == 115 ? 4 : -4), false); vshow = now_ns() + 1500000000; vol_open(true); } return; }
-    if (val && mods & MOD_SUPER) { super_used = true; cl *a = active(); if (a == base) a = 0; if (code == K_SPACE) { vi = !vi; nraw = nshown = 0; damage(panel()); } if (code == K_ENTER) launch(apps[1].argv); if (code == 18) launch(apps[0].argv); if (code == 31 && mods & MOD_SHIFT) { if (val == 1) capture(); } else if (code == 31) { close_menus(); sopen_set(!sopen); } if (a && code == K_UP && !a->max) maximize(a); if (a && code == K_DOWN) { if (a->max && !a->full) maximize(a); else minimize(a); } if (a && !a->full && (code == K_LEFT || code == K_RIGHT)) { a->max = false; place(a, (rect){code == K_LEFT ? 1 : W / 2 + 1, th(a), W / 2 - 2, H - PANEL_H - th(a)}); } return; }
+    if (m) { if (val == 1) { alone = !mods; downat = now_ns(); } else if (!val && (m == MOD_ALT || m == MOD_SUPER)) tap(m); if (val == 1) pair = (mods | m) == (MOD_CTRL | MOD_SHIFT); else if (!val) { if (pair) { vi = !vi; nraw = nshown = 0; damage(panel()); } pair = false; } if (val) mods |= m; else mods &= ~m; if (m == MOD_ALT && !val) sw_end(true); return; }
+    if (val) pair = alone = false; if (val) tapped = 0; if (code >= 113 && code <= 115) { if (val && vol >= 0) { vol_look(); if (code == 113) { if (val == 1) vol_set(vol, !vmute); } else vol_set(vol + (code == 115 ? 4 : -4), false); vshow = now_ns() + 1500000000; vol_open(true); } return; }
+    if (val && mods & MOD_SUPER) { cl *a = active(); if (a == base || ov.on) a = 0; if (code == K_SPACE) { vi = !vi; nraw = nshown = 0; damage(panel()); } if (code == K_ENTER) launch(apps[1].argv); if (code == 18) launch(apps[0].argv); if (code == 31 && mods & MOD_SHIFT) { if (val == 1) capture(); } else if (code == 31) { close_menus(); sopen_set(!sopen); } if (a && code == K_UP && !a->max) maximize(a); if (a && code == K_DOWN) { if (a->max && !a->full) maximize(a); else minimize(a); } if (a && !a->full && (code == K_LEFT || code == K_RIGHT)) { a->max = false; place(a, (rect){code == K_LEFT ? 1 : W / 2 + 1, th(a), W / 2 - 2, H - PANEL_H - th(a)}); } return; }
     if (code == 99) { if (val == 1) capture(); return; }            // Print Screen
     if (code == 58 || code == 69) { if (val == 1) { if (code == 58) caps = !caps; else num = !num; lights(); } return; }
     if (val == 1 && (mods & 3) == 3 && code == K_ESC) { char *a[] = {"tasks", 0}; launch(a); return; }   // Ctrl+Shift+Esc
     if (code == K_TAB && !val && sw.eaten) { sw.eaten = false; return; } if (val && mods & MOD_ALT && code == K_TAB) { sw.eaten = true; nraw = nshown = 0; if (!bye.step) sw_step(mods & MOD_SHIFT ? -1 : 1, val == 2); return; }
     if (sw.on) { if (val && (code == K_LEFT || code == K_RIGHT || code == K_UP || code == K_DOWN)) sw_step(code == K_LEFT || code == K_UP ? -1 : 1, val == 2); if (val == 1 && (code == K_ESC || code == K_ENTER)) sw_end(code == K_ENTER); return; }
-    if (val && mods & MOD_ALT && code == K_F4) { send(active(), (msg){.type = M_CLOSE}); return; }
+    if (val && mods & MOD_ALT && code == K_F4) { if (ov.on) return; send(active(), (msg){.type = M_CLOSE}); return; }
     if (val && (menu || ctx) && code == K_ESC) { close_menus(); return; }
     int c = 0; if (code < (int)sizeof lo) { bool sh = mods & MOD_SHIFT; c = lo[code]; if (c >= 'a' && c <= 'z' ? sh != caps : sh) c = up[code]; } else if (code == 98) c = '/'; else if (code == K_KPENTER) c = '\n';
     if (code >= 71 && code <= 83 && code != 74 && code != 78) { static const u8 kp[] = {K_HOME, K_UP, K_PGUP, 0, K_LEFT, 0, K_RIGHT, 0, K_END, K_DOWN, K_PGDN, K_INS, K_DEL}; static const u8 dg[] = {8, 9, 10, 0, 5, 6, 7, 0, 2, 3, 4, 11, 52}; int i = code - 71; code = num ? dg[i] : kp[i]; c = num ? "789-456+1230."[i] : 0; } else if (code == 74) c = '-'; else if (code == 78) c = '+';
@@ -433,9 +502,9 @@ static void input(void) {
     for (int i = 0; i < n / (s64)sizeof *e; i++) {
         if (e[i].type == 2 && e[i].code < 2) { int v = e[i].val, a = v < 0 ? -v : v; if (a > 6) v += v / 2; if (e[i].code) my = CLAMP(my + v, 0, H - 1); else mx = CLAMP(mx + v, 0, W - 1); moved = true; }
         else if (e[i].type == 3 && e[i].code < 2) { if (e[i].code) my = CLAMP(e[i].val * H >> 15, 0, H - 1); else mx = CLAMP(e[i].val * W >> 15, 0, W - 1); moved = true; }
-        else if (e[i].type == 2 && e[i].code == 8) { pair = false; if (vol >= 0 && (rect_has(volr(), mx, my) || (vopen && rect_has(volp(), mx, my)))) { vol_set(vol + e[i].val * 4, false); continue; } if (sopen && rect_has(sr(), mx, my)) { stop_ = CLAMP(stop_ - e[i].val * 2, 0, MAX(nrs - srows(), 0)); damage(pad(sr())); continue; } int ed; cl *c = at(mx, my, &ed); if (c && my >= c->r.y) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .d = e[i].val}); }
+        else if (e[i].type == 2 && e[i].code == 8) { pair = alone = false; if (vol >= 0 && (rect_has(volr(), mx, my) || (vopen && rect_has(volp(), mx, my)))) { vol_set(vol + e[i].val * 4, false); continue; } if (sopen && rect_has(sr(), mx, my)) { stop_ = CLAMP(stop_ - e[i].val * 2, 0, MAX(nrs - srows(), 0)); damage(pad(sr())); continue; } if (ov.on) continue; int ed; cl *c = at(mx, my, &ed); if (c && my >= c->r.y) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .d = e[i].val}); }
         else if (e[i].type == 1 && e[i].code >= 0x110 && e[i].code < 0x113) {
-            if (moved) { motion(); moved = false; } pair = false; int b = e[i].code - 0x110; if (e[i].val) btn |= 1 << b; else btn &= ~(1 << b); nraw = nshown = 0;
+            if (moved) { motion(); moved = false; } pair = alone = false; int b = e[i].code - 0x110; if (e[i].val) btn |= 1 << b; else btn &= ~(1 << b); nraw = nshown = 0;
             if (e[i].val) press(b); cl *c = grab; if (c) send(c, (msg){.type = M_MOUSE, .s = {mods}, .a = mx - c->r.x, .b = my - c->r.y, .c = btn, .e = 1 << b}); if (!e[i].val) release(b); if (!btn) grab = 0;
         } else if (e[i].type == 1) key(e[i].code, e[i].val);
     }
@@ -457,7 +526,8 @@ static bool client(cl *c) {
         if (c->map) munmap(c->map, c->maplen); c->map = c->nmap; c->maplen = c->nlen; c->s = c->ns; c->nmap = 0; m.a = m.b = 0; m.c = c->s.w; m.d = c->s.h;
         if (c->mapped) settle(c); else { static int cas; cas = (cas + 1) % 8; c->mapped = true; int w = MIN(c->s.w, W - 4), hh = MIN(c->s.h, H - PANEL_H - TITLE_H - 4); c->r = (rect){MAX((W - w) / 2 - 80 + cas * 26, 2), MAX((H - PANEL_H - hh) / 2 - 40 + cas * 26, TITLE_H + 2), w, hh}; cl *o = top; c->min = true; (void)o; if (c->startfull) { c->before = c->r; c->r = screen(); c->full = c->sfull = true; } raise(c); if (c->startfull) damage(screen()); else if (c->startmax) maximize(c); else if (w != c->s.w || hh != c->s.h) { c->want = c->r; c->wait = true; ask(c); } }
     }
-    if (m.type == M_DAMAGE && ((c->mapped && !c->min) || c == base)) damage(rect_and((rect){c->r.x + m.a, c->r.y + m.b, m.c, m.d}, c->r));
+    if (m.type == M_DAMAGE && ov.on) for (int i = 0; i < ov.n; i++) if (ov.t[i].c == c) ov.t[i].old = true;
+    if (m.type == M_DAMAGE && !ov.on && ((c->mapped && !c->min) || c == base)) damage(rect_and((rect){c->r.x + m.a, c->r.y + m.b, m.c, m.d}, c->r));
     if (m.type == M_TITLE) { m.s[63] = 0; strlcpy(c->title, m.s, 64); damage((rect){c->r.x, c->r.y - TITLE_H, c->r.w, TITLE_H}); damage(panel()); }
     if (m.type == M_RAISE) { m.s[63] = 0; for (cl *w = top; w; w = w->below) if (w->mapped && *m.s && strstr(w->title, m.s)) { raise(w); break; } }
     if (m.type == M_DROP) { int x = c->r.x + m.a, y = c->r.y + m.b, ed; cl *t = rect_has(panel(), x, y) ? 0 : at(x, y, &ed); if (!t && y < H - PANEL_H) t = base; if (t) { send(t, (msg){.type = M_DROP, .a = x - t->r.x, .b = y - t->r.y, .c = t == c}); if (t != c) { if (t == base) to_desk(); else raise(t); } } }      // files let go: over which window?
@@ -487,7 +557,7 @@ int main(void) {
         struct pollfd pf[68] = {{inp, POLLIN, 0}, {lsock, POLLIN, 0}, {cpipe, POLLIN, 0}, {nfd, POLLIN, 0}}; cl *who[68]; int n = 4; for (cl *c = top; c && n < 68; c = c->below) { who[n] = c; pf[n++] = (struct pollfd){c->fd, POLLIN, 0}; }
         static u64 sat; static int tries; if (vol < 0 && tries < 10 && now_ns() >= sat) { sat = now_ns() + 1000000000; tries++; vol_look(); if (vol >= 0) { char b[8]; conf_get("volume", b, 8); if (*b) vol_set(strtol(b, 0, 10), false); } } if (vopen && vshow && now_ns() > vshow) vol_open(false);
         static u64 wat; static struct wifi wn; if (wlan != -2 && now_ns() >= wat) { wifi_look(&wn); int o = wlan; wlan = !wn.there ? -2 : !strcmp(wn.state, "connected") ? 1 : !strcmp(wn.state, "connecting") ? 5 : 0; if (wlan == 1) for (int i = 0; i < wn.n; i++) if (!strcmp(wn.net[i].name, wn.name)) wlan = wifi_bars(wn.net[i].dbm); if (o != wlan) damage(panel()); bool in = wlan > 0 && wlan < 5; static bool was; static char net[33]; if (in && !was) { char b[100]; snprintf(b, 100, T("Connected to %s"), wn.name); note_add("Wi-Fi", b, "wifi"); strlcpy(net, wn.name, 33); } if (!in && was && wlan != 5) { char b[100]; snprintf(b, 100, T("The connection to %s is gone"), net); note_add("Wi-Fi", b, "wifi"); } if (wlan != 5) was = in; wat = now_ns() + (wlan > 0 && wlan < 5 ? 5000000000 : 1500000000); }
-        u64 s = wall_s(), nn = now_ns(); int most = ndmg && !hold ? 0 : fw >= 0 ? fw : live ? beat() ? 0 : 12 : nnotes ? 250 : bye.step ? 50 : !base ? 500 : vopen && vshow ? 200 : vol < 0 && tries < 10 ? 1000 : wlan >= 0 ? 1500 : 60050; if (hold && fw < 0) { u64 ts[2] = {0, hold}; SC(271, pf, n, ts, 0, 8, 0); } else poll(pf, n, late(sw_wait(fw >= 0 || live || nnotes || ndmg || bye.step ? most : warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : MIN((int)(60 - s % 60) * 1000 + 50, most)))); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
+        u64 s = wall_s(), nn = now_ns(); int most = ndmg && !hold ? 0 : fw >= 0 ? fw : live ? beat() ? 0 : 12 : nnotes ? 250 : bye.step ? 50 : !base ? 500 : vopen && vshow ? 200 : vol < 0 && tries < 10 ? 1000 : wlan >= 0 ? 1500 : 60050; if (hold && fw < 0) { u64 ts[2] = {0, hold}; SC(271, pf, n, ts, 0, 8, 0); } else poll(pf, n, ov_wait(late(sw_wait(fw >= 0 || live || nnotes || ndmg || bye.step ? most : warn.until ? 500 : cat_ ? cat_ > nn ? (cat_ - nn) / 1000000 + 1 : 0 : MIN((int)(60 - s % 60) * 1000 + 50, most))))); if (cat_ && now_ns() >= cat_) content_start(); if (pf[2].revents && cpipe == pf[2].fd && cpipe >= 0) content_read(); while (waitpid(-1, 0, 1) > 0) {}
         if (wall_s() / 60 != min) { min = wall_s() / 60; damage(panel()); }
         if (pf[0].revents) input();
         if (pf[1].revents) { int c = SC(288, lsock, 0, 0, O_CLOEXEC | O_NONBLOCK, 0, 0); if (c >= 0) { cl *k = calloc(1, sizeof *k), **q = &top; k->fd = c; while (*q) q = &(*q)->below; *q = k; } }
