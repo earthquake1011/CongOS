@@ -9,6 +9,7 @@ static void ap_main(void) {
     write_cr3(kernel_cr3);
     cpu_setup(c); lapic_enable(); sched_init_cpu(); proc_cpu_init();
     __atomic_store_n(&c->online, true, __ATOMIC_RELEASE);
+    if (c->id == 1) { __asm__ volatile("sti"); swirl_run(); __asm__ volatile("cli"); }
     kernel_lock(true); idle_loop();
 }
 void smp_init(void) {

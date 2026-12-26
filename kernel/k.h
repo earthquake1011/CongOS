@@ -27,7 +27,7 @@ void kprintf(const char *, ...) __attribute__((format(printf, 1, 2)));
 _Noreturn void panic(const char *, ...) __attribute__((format(printf, 1, 2)));
 extern char klog[]; extern u32 klog_len;
 extern u32 *con_fb, con_w, con_h, con_pitch; void con_show(const char *title);      // error screen
-extern bool con_live; void con_start(void);                          // the log on the screen while it grows
+void swirl_paint(void); void swirl_init(void); void swirl_run(void); int swirl_stop(void); void swirl_again(void);      // the yin and yang while the system starts, swirl.c
 extern bool in_vm;
 
 // x86 helpers

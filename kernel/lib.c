@@ -60,17 +60,10 @@ void con_show(const char *title) {                                  // a plain s
     u32 cols = (con_w - 80) / (8 * k), rows = (con_h - 80 - 48 * k) / (17 * k), start = klog_len, n = 0, w = 0; while (start && n < rows) { start--; if (klog[start] == '\n') { n++; w = 0; } else if (++w == cols) { n++; w = 0; } }
     u32 cx = 0, cy = 0; for (u32 i = start; i < klog_len && cy < rows; i++) { if (klog[i] == '\n' || cx == cols) { cx = 0; cy++; if (klog[i] == '\n') continue; } if (cy < rows) glyph(40 + cx++ * 8 * k, 40 + 48 * k + cy * 17 * k, k, klog[i], 0xffc8d4ee); }
 }
-// After a handover the log is drawn while it grows, until the desktop takes the screen: when the start hangs, the last line says where.
-bool con_live; static u32 live_x, live_y;
-static void live(char c) {
-    int k = con_w >= 1600 ? 2 : 1; u32 h = 17 * k; if (c == '\n' || live_x + 8 * k > con_w - 80) { live_x = 0; live_y = live_y + 2 * h > con_h - 80 ? 0 : live_y + h; for (u32 y = 0; y < h; y++) memset(con_fb + (40 + live_y + y) * con_pitch, 0, con_w * 4); if (c == '\n') return; }      // at the bottom it goes on at the top
-    glyph(40 + live_x, 40 + live_y, k, c, 0xffc8d4ee); live_x += 8 * k; }
-void con_start(void) { if (!con_fb) return; for (u32 y = 0; y < con_h; y++) memset(con_fb + y * con_pitch, 0, con_w * 4); live_x = live_y = 0; con_live = true; }
 void kprintf(const char *f, ...) {
     char b[512]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a);
     for (char *p = b; *p; p++) {
         if (klog_len < sizeof klog) klog[klog_len++] = *p;
-        if (con_live) live(*p);
         for (int i = 0; i < 10000 && !(inb(0x3fd) & 0x20); i++);
         outb(0x3f8, *p);
     }
@@ -78,7 +71,7 @@ void kprintf(const char *f, ...) {
 void panic(const char *f, ...) {
     __asm__ volatile("cli");
     char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a);
-    con_live = false; kprintf("\nPANIC: %s\n", b);
+    swirl_stop(); kprintf("\nPANIC: %s\n", b);
     con_show(generation ? "The changed CongOS stopped. The built-in one starts in 30 seconds." : "CongOS stopped. Please photograph this screen.");
     if (generation) { for (int i = 0; i < (in_vm ? 1000 : 30000); i++) udelay(1000); power_reset(); }
     if (in_vm) outb(0xf4, 1);         // in a VM started by tools/test.sh this ends the run
