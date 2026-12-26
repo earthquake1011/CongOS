@@ -21,7 +21,7 @@ static void ev(struct cli *c, u32 id, int op, const char *f, ...) {   // f: u = 
 }
 // The CongOS clipboard is offered to a program when it gets the keyboard, unless it knows this text already. Objects made on this side have numbers from 0xff000000.
 static int copier; static u64 ownclip; static u64 clipid(void) { struct stat s; return stat("/run/clipboard", &s) < 0 || !s.size ? 0 : s.ino; }      // every copy makes a new file
-static void offer(struct cli *c) { u64 k = clipid(); if (!c->dev || !k || k == c->told || k == ownclip) return; c->told = k; u32 id = 0xff000000 + c->offers++ % 0xffff; ev(c, c->dev, 0, "u", id); ev(c, id, 0, "s", "text/plain;charset=utf-8"); ev(c, id, 0, "s", "text/plain"); ev(c, id, 0, "s", "UTF8_STRING"); ev(c, c->dev, 5, "u", id); }
+static void offer(struct cli *c) { u64 k = clipid(); if (!c->dev || !k || k == c->told || k == ownclip) return; c->told = k; u64 pn; char *pic = clip_png(&pn); free(pic); u32 id = 0xff000000 + c->offers++ % 0xffff; ev(c, c->dev, 0, "u", id); if (pic) ev(c, id, 0, "s", "image/png"); else { ev(c, id, 0, "s", "text/plain;charset=utf-8"); ev(c, id, 0, "s", "text/plain"); ev(c, id, 0, "s", "UTF8_STRING"); } ev(c, c->dev, 5, "u", id); }
 static u32 ms(void) { return now_ns() / 1000000; }
 // --- windows
 static void wsend(struct win *w, msg m, int fd) { desk_send(w->fd, &m, fd); }
@@ -75,7 +75,7 @@ static void place_popup(struct surface *s, struct positioner *p) {
     struct win *w = winof(s->grabparent); if (w && s->grabparent) { int ox, oy; origin(s->grabparent, &ox, &oy); if (s->grabparent->hasgeo) { ox += s->grabparent->geo.x; oy += s->grabparent->geo.y; } if (ox + x + p->w > w->w) x = MAX(w->w - p->w - ox, -ox); if (oy + y + p->h > w->h) y = MAX(w->h - p->h - oy, -oy); if (ox + x < 0) x = -ox; if (oy + y < 0) y = -oy; } s->x = x; s->y = y; ev(s->c, s->pop, 0, "uuuu", x, y, p->w, p->h); ev(s->c, s->xsurf, 0, "u", serial++); }
 static int takefd(struct cli *c) { if (!c->nfd) return -1; int f = c->fds[0]; memmove(c->fds, c->fds + 1, --c->nfd * 4); return f; }
 static void request(struct cli *c, u32 id, int op, u32 *a, int n) {
-    if (id >= 0xff000000) { if (op == 1) { int f = takefd(c); if (f >= 0 && !fork()) { char *t = clip_get(); u64 l = t ? strlen(t) : 0; for (s64 k; l && (k = write(f, t, l)) > 0; t += k, l -= k) {} exit(0); } if (f >= 0) close(f); } return; }      // a program pastes
+    if (id >= 0xff000000) { if (op == 1) { int f = takefd(c); if (f >= 0 && !fork()) { u64 l = 0; char *t = n > 1 && a[0] < 60 && !strcmp((char *)(a + 1), "image/png") ? clip_png(&l) : clip_get(); if (t && !l) l = strlen(t); for (s64 k; l && (k = write(f, t, l)) > 0; t += k, l -= k) {} exit(0); } if (f >= 0) close(f); } return; }      // a program pastes
     struct obj *o = get(c, id); struct surface *s = o->p; u32 z[8] = {0}; if (n < 8) { memcpy(z, a, n * 4); a = z; }
 #define DEL do { ev(c, 1, 1, "u", id); put(c, id, T_NONE, 0, 0); } while (0)
     switch (o->type) {

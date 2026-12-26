@@ -114,7 +114,9 @@ static void copysel(void) {
 }
 static void word(int x, int y) {                                    // double click: everything up to the next space, across a wrapped line
     if (!ink(x, y)) return; selx0 = selx1 = x; sely0 = sely1 = y; while (selx0 ? ink(selx0 - 1, sely0) : sely0 > -sbn && joined(sely0 - 1) && ink(cols - 1, sely0 - 1)) if (selx0) selx0--; else { selx0 = cols - 1; sely0--; } while (selx1 < cols - 1 ? ink(selx1 + 1, sely1) : joined(sely1) && ink(0, sely1 + 1)) if (selx1 < cols - 1) selx1++; else { selx1 = 0; sely1++; } sel = true; all(); }
-static void dopaste(void) { char *c = clip_get(); if (!c) return; if (paste) reply("\033[200~"); for (char *p = c; *p; p++) if (*p == '\n' && !paste) *p = '\r'; else if (*p == 27) *p = ' '; reply(c); if (paste) reply("\033[201~"); free(c); }
+static char *picture(void) {                                         // a copied picture is pasted as the name of a file with it
+    u64 n; char *p = clip_png(&n); if (!p) return 0; char *t = malloc(60); mkdir("/tmp", 01777); snprintf(t, 60, "/tmp/picture-%lu.png", now_ns() / 1000000); int f = open(t, O_WRONLY | O_CREAT | O_EXCL, 0600); if (f >= 0) { write(f, p, n); close(f); } free(p); return t; }
+static void dopaste(void) { char *c = clip_get(); if (!c && !(c = picture())) return; if (paste) reply("\033[200~"); for (char *p = c; *p; p++) if (*p == '\n' && !paste) *p = '\r'; else if (*p == 27) *p = ' '; reply(c); if (paste) reply("\033[201~"); free(c); }
 static void menu_do(int a);
 static void key(int code, int mods, int c) {
     int id = menu_key(code, c); if (id >= 0) { if (id) menu_do(id); return; }

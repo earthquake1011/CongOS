@@ -18,3 +18,4 @@ int text_w(font *f, int size, const char *str, int bytes);          // bytes < 0
 void glyph_draw(surf *s, font *f, int size, int x, int base, u32 c, u32 code); int glyph_w(font *f, int size, u32 code);
 int font_ascent(font *f, int size); int font_height(font *f, int size);
 bool image_load(const char *path, surf *out);                       // PNG, JPEG, BMP
+u8 *png_make(const surf *s, u64 *len); u64 deflate(const u8 *in, u64 n, u8 *out);

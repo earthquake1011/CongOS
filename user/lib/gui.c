@@ -8,7 +8,7 @@ static bool buffer(int w, int h) {
     int f = memfd("win"); u64 n = ((u64)w * h * 4 + 4095) & ~4095ull; if (f < 0 || ftruncate(f, n) < 0) return false;
     u32 *p = mmap(0, n, 3, 1, f, 0); if ((s64)p < 0 && (s64)p > -4096) { close(f); return false; }
     if (win.map) munmap(win.map, win.maplen);
-    win.map = p; win.maplen = n; win.s = surf_wrap(p, w, h, w); msg m = {.type = M_WIN, .a = w, .b = h, .c = win.desk}; strlcpy(m.s, win.title, 64); strlcpy(m.s + 64, win.icon ? win.icon : "file", 32); desk_send(win.fd, &m, f); close(f); return true;
+    win.map = p; win.maplen = n; win.s = surf_wrap(p, w, h, w); msg m = {.type = M_WIN, .a = w, .b = h, .c = win.desk, .d = win.flags}; strlcpy(m.s, win.title, 64); strlcpy(m.s + 64, win.icon ? win.icon : "file", 32); desk_send(win.fd, &m, f); close(f); return true;
 }
 bool win_open(const char *t, int w, int h) { fonts_init(); win.fd = desk_connect(); if (win.fd < 0) { dprintf(2, "no desktop: %s\n", strerr(win.fd)); return false; } strlcpy(win.title, t, 64); redraw = true; return buffer(w, h); }
 void win_plain(bool on) { static bool was; if (on == was) return; was = on; msg m = {.type = M_PLAIN, .a = on}; desk_send(win.fd, &m, -1); }      // for passwords: no Telex
@@ -38,8 +38,11 @@ bool win_dispatch(void) {
 }
 void win_loop(void) { for (;;) { win_flush(); struct pollfd p = {win.fd, POLLIN, 0}; poll(&p, 1, -1); if (!win_dispatch()) exit(0); } }
 // One clipboard for everything: a file, replaced as a whole. In a virtual machine that offers it, the text also goes out to the host; nothing ever comes in that way.
-void clip_set(const char *s, u64 n) { if (!n) return; char t[40]; snprintf(t, sizeof t, "/run/clipboard.%d", getpid()); int f = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0600); if (f < 0) return; s64 w = write(f, s, n); close(f); if (w != (s64)n) { unlink(t); return; } rename(t, "/run/clipboard"); if ((f = open("/dev/hostclip", O_WRONLY, 0)) >= 0) { write(f, s, n); close(f); } }
-char *clip_get(void) { return read_file("/run/clipboard", 0); }
+// Text or one PNG picture; programs that want text find nothing while a picture is there.
+void clip_png_set(const void *p, u64 n) { char t[40]; snprintf(t, sizeof t, "/run/clipboard.%d", getpid()); int f = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0600); if (f < 0) return; s64 w = write(f, p, n); close(f); if (w != (s64)n) unlink(t); else rename(t, "/run/clipboard"); }
+void clip_set(const char *s, u64 n) { if (!n) return; clip_png_set(s, n); int f; if ((f = open("/dev/hostclip", O_WRONLY, 0)) >= 0) { write(f, s, n); close(f); } }
+char *clip_png(u64 *n) { char *t = read_file("/run/clipboard", n); if (t && *n > 8 && !memcmp(t, "\x89PNG", 4)) return t; free(t); return 0; }
+char *clip_get(void) { u64 n; char *t = read_file("/run/clipboard", &n); if (t && n > 8 && !memcmp(t, "\x89PNG", 4)) { free(t); return 0; } return t; }
 int launch(char *const *argv) { int p = fork(); if (!p) { if (fork()) exit(0); setsid(); SC(436, 3, ~0u, 0, 0, 0, 0); execvp(argv[0], (char **)argv); exit(127); } waitpid(p, 0, 0); return p; }
 #define CONF "/root/.config/desk"
 void conf_get(const char *k, char *o, int cap) { *o = 0; char *t = read_file(CONF, 0); if (!t) return; int n = strlen(k); for (char *l = t; *l;) { char *e = strchr(l, '\n'); if (e) *e = 0; if (!strncmp(l, k, n) && l[n] == '=') strlcpy(o, l + n + 1, cap); if (!e) break; l = e + 1; } free(t); }
@@ -95,6 +98,7 @@ void icon_draw(surf *s, int x, int y, int z, const char *n) {
     if (!strcmp(n, "wifi")) { for (int i = 0; i < 4; i++) round_rect(s, (rect){x + P(6 + i * 10), y + P(32 - i * 8), P(7), P(9 + i * 8)}, 1, 0xff4c8dff); return; }
     if (!strcmp(n, "desktop")) { round_rect(s, (rect){x + P(4), y + P(8), P(40), P(27)}, P(4), 0xff39414f); round_rect(s, (rect){x + P(7), y + P(11), P(34), P(21)}, P(2), 0xff4c8dff); fill(s, (rect){x + P(7), y + P(28), P(34), P(4)}, 0xff2f6fd6); fill(s, (rect){x + P(21), y + P(35), P(6), P(5)}, 0xff8b95a7); round_rect(s, (rect){x + P(14), y + P(39), P(20), P(3)}, 1, 0xff8b95a7); return; }
     if (!strcmp(n, "tasks")) { round_rect(s, (rect){x + P(4), y + P(6), P(40), P(36)}, P(7), 0xff1f3a34); round_frame(s, (rect){x + P(4), y + P(6), P(40), P(36)}, P(7), 0xff3f8f74); static const s8 q[7][2] = {{9, 27}, {15, 27}, {19, 15}, {25, 35}, {29, 21}, {32, 27}, {39, 27}}; for (int i = 0; i < 6; i++) line(s, x + P(q[i][0]), y + P(q[i][1]), x + P(q[i + 1][0]), y + P(q[i + 1][1]), z / 18.f, 0xff5fe0a8); return; }
+    if (!strcmp(n, "shot")) { round_rect(s, (rect){x + P(4), y + P(4), P(40), P(40)}, P(10), 0xff7a5cf0); for (int i = 0; i < 4; i++) { int l = i & 1, t = i >> 1, X = x + P(l ? 36 : 12), Y = y + P(t ? 36 : 12); line(s, X, Y, X + P(l ? -8 : 8), Y, z / 15.f, 0xffffffff); line(s, X, Y, X, Y + P(t ? -8 : 8), z / 15.f, 0xffffffff); } round_rect(s, (rect){x + P(20), y + P(20), P(9), P(9)}, P(4), 0xffffffff); return; }
     if (!strcmp(n, "claude")) { round_rect(s, (rect){x + P(4), y + P(4), P(40), P(40)}, P(10), 0xffd97757); float c = z / 2.f; static const s8 d[6][2] = {{0, 12}, {10, 6}, {10, -6}, {0, -12}, {-10, -6}, {-10, 6}}; for (int i = 0; i < 6; i++) line(s, x + c, y + c, x + c + d[i][0] * z / 48.f, y + c + d[i][1] * z / 48.f, z / 13.f, 0xffffffff); return; }
     if (!strcmp(n, "search")) { float c = z * .42f, r = z * .24f, px = x + c + r, py = y + c; static const s8 d[12][2] = {{87, 50}, {50, 87}, {0, 100}, {-50, 87}, {-87, 50}, {-100, 0}, {-87, -50}, {-50, -87}, {0, -100}, {50, -87}, {87, -50}, {100, 0}}; for (int i = 0; i < 12; i++) { float qx = x + c + r * d[i][0] / 100, qy = y + c + r * d[i][1] / 100; line(s, px, py, qx, qy, z / 13.f, C_DIM); px = qx; py = qy; } line(s, x + c + r * .75f, y + c + r * .75f, x + z * .8f, y + z * .8f, z / 11.f, C_DIM); return; }
     if (!strcmp(n, "folder")) {
