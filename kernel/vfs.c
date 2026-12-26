@@ -14,10 +14,11 @@ struct node *node_new(struct node *dir, const char *name, u32 mode) {
 }
 void node_get(struct node *n) { n->refs++; }
 void node_put(struct node *n) {
-    if (--n->refs) return;
-    if (n->nops && n->nops->evict) n->nops->evict(n);
-    for (u64 i = 0; i < n->npages; i++) if (n->pages[i]) page_unref(V2P(n->pages[i]));
-    fs_evict(n); kfree(n->pages); kfree(n->link); kfree(n->name); kfree(n);
+    while (n && !--n->refs) {
+        if (n->nops && n->nops->evict) n->nops->evict(n);
+        for (u64 i = 0; i < n->npages; i++) if (n->pages[i]) page_unref(V2P(n->pages[i]));
+        struct node *up = n->unlinked ? n->parent : 0; fs_evict(n); kfree(n->pages); kfree(n->link); kfree(n->name); kfree(n); n = up;      // see vfs_unlink
+    }
 }
 static void detach(struct node *n) { for (struct node **p = &n->parent->child; *p; p = &(*p)->next) if (*p == n) { *p = n->next; break; } }
 struct node *node_find(struct node *d, const char *name) {
@@ -36,7 +37,7 @@ static struct node *walk(struct node *base, const char *p, bool follow, char *la
         int l = 0; while (p[l] && p[l] != '/') { if (l > 254) { node_put(n); return ERR(ENAMETOOLONG); } part[l] = p[l]; l++; }
         part[l] = 0; p += l; const char *rest = p; while (*rest == '/') rest++;
         if ((n->mode & S_MT) != S_DIR) { node_put(n); return ERR(ENOTDIR); }
-        if (last && !*rest) { strlcpy(last, part, 256); return n; }
+        if (last && !*rest) { if (n->unlinked) { node_put(n); return ERR(ENOENT); } strlcpy(last, part, 256); return n; }     // nothing new in a deleted folder
         struct node *c;
         if (!strcmp(part, ".")) continue;
         if (!strcmp(part, "..")) { struct node *t = top(); c = n->parent && n != t ? n->parent : n; if (t != root && !under(c, t)) { node_put(n); return ERR(ENOENT); } node_get(c); }     // nobody climbs out of a chroot, wherever they started
@@ -245,7 +246,8 @@ void vfs_init(void *tar, u64 size) {
     mark(root, true); devdir = mkdirs("dev");
     dev_add("null", &null_ops, 0)->rdev = 0x103; dev_add("zero", &zero_ops, 0)->rdev = 0x105; dev_add("random", &rand_ops, 0); dev_add("urandom", &rand_ops, 0); dev_add("kmsg", &log_ops, 0);
 }
-void vfs_unlink(struct node *n) { fs_event(n->parent, 0x200 | ((n->mode & S_MT) == S_DIR ? 0x40000000 : 0), n->name); fs_event_gone(n); detach(n); n->unlinked = true; n->nlink = 0; n->parent->mtime = wall_ns(); fs_unlinked(n); n->vol = true; node_put(n); }
+// Whoever still uses a deleted file finds the way up from it: it keeps its folder, which may be deleted before it is given back. A file that is not deleted needs no such care, its folder is not empty.
+void vfs_unlink(struct node *n) { node_get(n->parent); fs_event(n->parent, 0x200 | ((n->mode & S_MT) == S_DIR ? 0x40000000 : 0), n->name); fs_event_gone(n); detach(n); n->unlinked = true; n->nlink = 0; n->parent->mtime = wall_ns(); fs_unlinked(n); n->vol = true; node_put(n); }
 void vfs_attach(struct node *n, struct node *dir, const char *name) {
     size_t l = strlen(name) + 1; char *s = kmalloc(l); memcpy(s, name, l); kfree(n->name); n->name = s; n->parent = dir; n->next = dir->child; dir->child = n; dir->mtime = wall_ns(); fs_moved(n); fs_event(dir, 0x80 | ((n->mode & S_MT) == S_DIR ? 0x40000000 : 0), n->name);
 }

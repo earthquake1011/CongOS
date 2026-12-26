@@ -96,7 +96,7 @@ static s64 sys_make(int dfd, const char *up, u32 mode, const char *link) {
 static s64 sys_unlink(int dfd, const char *up, bool dir) {
     PATH(p, up); s64 e; struct node *b = base_of(dfd, p, &e); if (!b) return e;
     struct node *n = path_lookup(b, p, false); if (IS_ERR(n)) return (s64)n;
-    bool isdir = (n->mode & S_MT) == S_DIR; e = !n->parent ? -EBUSY : dir && !isdir ? -ENOTDIR : !dir && isdir ? -EISDIR : isdir && n->child ? -ENOTEMPTY : n->parent->nops ? -EROFS : 0;
+    bool isdir = (n->mode & S_MT) == S_DIR; e = !n->parent ? -EBUSY : n->unlinked ? -ENOENT : dir && !isdir ? -ENOTDIR : !dir && isdir ? -EISDIR : isdir && n->child ? -ENOTEMPTY : n->parent->nops ? -EROFS : 0;
     if (!e) vfs_unlink(n);
     node_put(n); return e;
 }
@@ -105,7 +105,7 @@ static s64 sys_rename(int d1, const char *u1, int d2, const char *u2, u32 fl) {
     struct node *n = path_lookup(b, a, false); if (IS_ERR(n)) return (s64)n;
     b = base_of(d2, z, &e); struct node *d = b ? path_parent(b, z, last) : ERR(ENOENT); if (IS_ERR(d)) { node_put(n); return (s64)d; }
     e = 0; for (struct node *x = d; x; x = x->parent) if (x == n) e = -EINVAL;
-    if (!n->parent) e = -EBUSY; else if (n->parent->nops || d->nops) e = -EROFS;
+    if (!n->parent) e = -EBUSY; else if (n->unlinked) e = -ENOENT; else if (n->parent->nops || d->nops) e = -EROFS;
     struct node *o = e ? 0 : node_find(d, last);
     if (o == n) { node_put(o); node_put(d); node_put(n); return 0; }
     if (o) { bool od = (o->mode & S_MT) == S_DIR, nd = (n->mode & S_MT) == S_DIR; if (fl & 1) e = -EEXIST; else if (od && !nd) e = -EISDIR; else if (!od && nd) e = -ENOTDIR; else if (od && o->child) e = -ENOTEMPTY; if (!e) vfs_unlink(o); node_put(o); }
