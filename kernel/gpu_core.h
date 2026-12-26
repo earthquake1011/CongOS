@@ -49,8 +49,9 @@ static u32 clean_state(void (*w)(u32)) { u32 n = 0;
 #define W(v) (w(v), n++)
     W(P3(0x4a, 1)); W(2u << 28); W(P3(0x28, 2)); W(0x80000000); W(0x80000000); for (const struct cs_extent_def *e = gfx9_SECT_CONTEXT_defs; e->extent; e++) { W(P3(0x69, e->reg_count + 1)); W(e->reg_index - 0xa000); for (u32 i = 0; i < e->reg_count; i++) W(e->extent[i]); } W(P3(0x4a, 1)); W(3u << 28); W(P3(0x12, 1)); W(0); return n; }
 static u32 cleanat; static void to_memory(u32 v) { gv[V_CLEAN / 4 + cleanat++] = v; }
+static void fence(u64 at, u64 n) { put(P3(0x49, 7)); put(1 << 16 | 1 << 17 | 1 << 21 | 1 << 15 | 0x14 | 5 << 8); put(2 << 29); put64(at); put64(n); put(0); }
 static u64 finish(bool swap) {                                             // a fence behind the commands; its number comes back in G.note when they are done
-    u64 n = ++G.sent, a = WINDOW + ((u64)4096 << RINGORDER); put(P3(0x49, 7)); put(1 << 16 | 1 << 17 | 1 << 21 | 1 << 15 | 0x14 | 5 << 8); put(2 << 29); put64(a); put64(n); put(0); if (swap) { put(P3(0x8b, 1)); put(0); } while (G.wp & 7) put(0xffff1000);
+    u64 n = ++G.sent, a = WINDOW + ((u64)4096 << RINGORDER); fence(a, n); if (swap) { put(P3(0x8b, 1)); put(0); } while (G.wp & 7) put(0xffff1000);
     __asm__ volatile("mfence"); gw(GC(0x1054), G.wp); gw(GC(0x1055), 0); return n; }
 static bool finished(u64 n) { G.seen = *(volatile u64 *)G.note; return G.seen >= n; }
 static bool wait_for(u64 n, u32 ms) { u64 t = g_now(); while (!finished(n)) if (g_now() - t > ms * 1000000ull) return false; return true; }
@@ -73,11 +74,12 @@ static bool chip_start(void) {
 static u64 pt_get(u32 page, u32 i) { u32 a = (V_PT + (page - 1) * 4096 + i * 8) / 4; return gv[a] | (u64)gv[a + 1] << 32; } static void pt_set(u32 page, u32 i, u64 v) { u32 a = (V_PT + (page - 1) * 4096 + i * 8) / 4; gv[a] = v; gv[a + 1] = v >> 32; }
 static bool space_new(struct gspace *s, int id) { s->id = id; return (s->root = pt_page()) != 0; }
 static u32 pt_walk(struct gspace *s, u64 va, bool make) { u32 p = s->root; for (int sh = 39; sh > 12; sh -= 9) { u64 e = pt_get(p, va >> sh & 511); if (!e) { if (!make) return 0; u32 n = pt_page(); if (!n) return 0; e = (G.pa + V_PT + (u64)(n - 1) * 4096) | 1; pt_set(p, va >> sh & 511, e); } p = ((e & 0xfffffffff000) - G.pa - V_PT) / 4096 + 1; } return p; }
-static bool space_map(struct gspace *s, u64 va, u64 phys, u64 flags) { u32 p = pt_walk(s, va, true); if (!p) return false; pt_set(p, va >> 12 & 511, phys ? phys | flags : 0); return true; }      // one page; phys 0 takes it away. flags: 0x77 = valid, the computer's memory, coherent, may be run, read, written
+static struct { u32 root, page; u64 at; } lastpt;                    // the table used last: most pages come in a row, and reading tables is slow
+static bool space_map(struct gspace *s, u64 va, u64 phys, u64 flags) { u32 p = lastpt.root == s->root && lastpt.at == va >> 21 ? lastpt.page : pt_walk(s, va, true); if (p) { lastpt.root = s->root; lastpt.at = va >> 21; lastpt.page = p; } if (!p) return false; pt_set(p, va >> 12 & 511, phys ? phys | flags : 0); return true; }      // one page; phys 0 takes it away. flags: 0x77 = valid, the computer's memory, coherent, may be run, read, written
 static void pt_drop(u32 page, int level) { if (level) for (u32 i = 0; i < 512; i++) { u64 e = pt_get(page, i); if (e) pt_drop(((e & 0xfffffffff000) - G.pa - V_PT) / 4096 + 1, level - 1); } G.pt[(page - 1) / 8] &= ~(1 << ((page - 1) & 7)); G.ptused--; }
-static void space_free(struct gspace *s) { if (s->root) pt_drop(s->root, 3); s->root = 0; }
+static void space_free(struct gspace *s) { lastpt.root = 0; if (s->root) pt_drop(s->root, 3); s->root = 0; }
 static void reg(u32 r, u32 v) { put(P3(0x37, 4)); put(1 << 30 | 1 << 20); put(r); put(0); put(v); }
 struct gib { u64 va; u32 words; bool ce; };
-static u64 run(struct gspace *s, const struct gib *ib, int n, bool preamble) {      // programs give their commands as buffers in their own address space
+static u64 run(struct gspace *s, const struct gib *ib, int n, bool preamble, u64 also) {      // programs give their commands as buffers in their own address space
     u32 L = GC(0x840), e = 4; u64 root = (G.pa + V_PT + (u64)(s->root - 1) * 4096) | 1; reg(L + 0xab + s->id * 2, root); reg(L + 0xac + s->id * 2, root >> 32); put(P3(0x3c, 6)); put(1 << 8 | 1 << 6 | 3); put(L + 0x63 + e); put(L + 0x75 + e); put(0x7c0000 | 1 << s->id); put(1 << s->id); put(32); put(P3(0x42, 1)); put(0);
-    put(P3(0x28, 2)); put(0x81018003 | (preamble ? 0x10000000 : 0)); put(0); for (int i = 0; i < n; i++) { put(P3(ib[i].ce ? 0x33 : 0x3f, 3)); put64(ib[i].va); put(ib[i].words | s->id << 24); } return finish(true); }
+    put(P3(0x28, 2)); put(0x81018003 | (preamble ? 0x10000000 : 0)); put(0); for (int i = 0; i < n; i++) { put(P3(ib[i].ce ? 0x33 : 0x3f, 3)); put64(ib[i].va); put(ib[i].words | s->id << 24); } if (also) fence(also, G.sent + 1); return finish(true); }      // also: a second place for the number, where the program looks by itself

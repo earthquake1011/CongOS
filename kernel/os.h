@@ -25,6 +25,7 @@ struct fops {
     int (*poll)(struct file *, struct pollent *); s64 (*ioctl)(struct file *, u32 cmd, u64 arg);
     int (*open)(struct file *); void (*release)(struct file *);
     u64 (*mmap)(struct file *, u64 off, u64 len, u64 *attr);        // device memory: returns the physical address
+    struct node *(*backing)(struct file *, u64 *off, u64 len);      // or a file in memory that stands behind this part of the device, and the place in it
 };
 struct nops {                                                       // file system hooks; NULL for ramfs
     struct node *(*lookup)(struct node *dir, const char *name);

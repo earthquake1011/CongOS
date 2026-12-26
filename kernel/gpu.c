@@ -2,15 +2,16 @@
 // It exists only in kernels built with GPULAB=1. Registers can be read and written only in the parts listed below. Not among them, on purpose: the screen (the firmware's picture must stay), and
 // the processor that sets clocks, voltages and the fan.
 #include "pci.h"
+bool gpu_busy(void); void gpu_halt(void);
 #ifdef GPULAB
 static volatile u32 *R; static u64 vram, vramsz, bell, bellsz, owned[256][3]; static int nowned, users; static u64 total;      // owned: address, size, in use
 static const struct { u32 from, to; bool write; const char *what; } parts[] = {      // numbers of 32-bit registers; the bases are in Linux's renoir_ip_offset.h
     {0x00d20, 0x00f20, false, "bus, configuration"}, {0x00f20, 0x010a0, true, "host data path"}, {0x010a0, 0x01260, true, "interrupts"}, {0x01260, 0x01600, true, "copy engine"},
     {0x02000, 0x034c0, true, "graphics"}, {0x0a000, 0x10000, true, "graphics, second part"}, {0x16040, 0x160c0, true, "security processor, mailbox"}, {0x16240, 0x162c0, false, "power processor, mailbox"}, {0x1a000, 0x1b000, true, "memory"}};
 static bool may(u64 r, bool write) { for (u32 i = 0; i < NELEM(parts); i++) if (r >= parts[i].from && r < parts[i].to) return !write || parts[i].write; return false; }
-static int gl_open(struct file *f) { (void)f; if (!has_cap(ns0.user, CAP_SYS_ADMIN)) return -EPERM; if (users) return -EBUSY; users++; return 0; }
+static int gl_open(struct file *f) { (void)f; if (!has_cap(ns0.user, CAP_SYS_ADMIN)) return -EPERM; if (users || gpu_busy()) return -EBUSY; users++; return 0; }
 // Halts every engine and waits until nothing is on its way to memory any more. Also when the program has crashed, and before another kernel starts.
-void gpu_stop(void) { if (!R) return; R[0x21b6] = 0x15000000; R[0x208d] = 0x50000000; R[0x128a] |= 1; for (int i = 0; i < 100 && R[0x2004] >> 31; i++) udelay(1000); udelay(2000); if (R[0x2004] >> 31) { kprintf("gpulab: still busy, reset\n"); R[0x2008] |= 0x10001; (void)R[0x2008]; udelay(1000); R[0x2008] &= ~0x10001u; (void)R[0x2008]; udelay(1000); } }
+void gpu_stop(void) { gpu_halt(); if (!R || !users) return; R[0x21b6] = 0x15000000; R[0x208d] = 0x50000000; R[0x128a] |= 1; for (int i = 0; i < 100 && R[0x2004] >> 31; i++) udelay(1000); udelay(2000); if (R[0x2004] >> 31) { kprintf("gpulab: still busy, reset\n"); R[0x2008] |= 0x10001; (void)R[0x2008]; udelay(1000); R[0x2008] &= ~0x10001u; (void)R[0x2008]; udelay(1000); } }
 static void gl_release(struct file *f) { (void)f; gpu_stop(); for (int i = 0; i < nowned; i++) owned[i][2] = 0; users--; }      // the memory stays ours for good; only the next program that opens this device gets it again
 static s64 gl_read(struct file *f, void *b, u64 n, s64 *pos) { (void)f; if (*pos & 3 || n & 3) return -EINVAL; u32 *o = b; for (u64 i = 0; i < n / 4; i++) { u64 r = *pos / 4; if (!may(r, false)) return i ? (s64)(i * 4) : -EACCES; o[i] = R[r]; *pos += 4; } return n; }
 static s64 gl_write(struct file *f, const void *b, u64 n, s64 *pos) { (void)f; if (n != 4 || *pos & 3) return -EINVAL; u64 r = *pos / 4; if (!may(r, true)) return -EACCES; R[r] = *(const u32 *)b; *pos += 4; return 4; }
@@ -30,6 +31,7 @@ void gpu_init(void) {
     for (int i = 0; i < npci && !R; i++) { struct pci *p = &pcis[i]; if (p->vendor != 0x1002 || p->cls != 3 || (p->device != 0x1636 && p->device != 0x164c)) continue; u64 a = pci_bar(p, 5, 0); if (!a) continue;
         vram = pci_bar(p, 0, &vramsz); bell = pci_bar(p, 2, &bellsz); R = mmio_map(a, 0x80000, false); pci_enable(p); dev_add("gpulab", &ops, 0)->mode = S_CHR | 0600; kprintf("gpulab: AMD %04x, memory window %lx, %lu MiB, doorbells %lx, %lu KiB\n", p->device, vram, vramsz >> 20, bell, bellsz >> 10); }
 }
+bool lab_busy(void) { return users; }
 #else
-void gpu_init(void) {} void gpu_stop(void) {}
+void gpu_init(void) {} void gpu_stop(void) { gpu_halt(); } bool lab_busy(void) { return false; }
 #endif

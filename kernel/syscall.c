@@ -165,9 +165,10 @@ static s64 sys_dup2(int a, int b, u32 fl) {
     file_get(f); return fd_install(f, fl & O_CLOEXEC, b);
 }
 static s64 sys_mmap(u64 a, u64 len, u32 prot, u32 fl, int fd, u64 off) {
-    struct file *f = 0; fl &= ~MAP_RO; if (!(fl & MAP_ANON)) { f = fd_get(fd); if (!f || f->flags & O_PATH) return -EBADF; if (!f->ops->mmap && (!f->node || (f->node->mode & S_MT) != S_REG)) return -ENODEV; if ((f->flags & 3) == O_WRONLY || (fl & MAP_SHARED && prot & PROT_WRITE && !(f->flags & 3))) return -EACCES;
+    struct file *f = 0; fl &= ~MAP_RO; if (!(fl & MAP_ANON)) { f = fd_get(fd); if (!f || f->flags & O_PATH) return -EBADF; if (!f->ops->mmap && !f->ops->backing && (!f->node || (f->node->mode & S_MT) != S_REG)) return -ENODEV; if ((f->flags & 3) == O_WRONLY || (fl & MAP_SHARED && prot & PROT_WRITE && !(f->flags & 3))) return -EACCES;
         if (fl & MAP_SHARED && (!(f->flags & 3) || seals(f->node) & 0x18)) { if (prot & PROT_WRITE) return -EPERM; fl |= MAP_RO; } }     // mprotect() must not make it writable later
-    return vm_map(PROC->mm, a, len, prot, (fl & 3) == 3 ? (fl & ~2u) : fl, f, f && !f->ops->mmap ? f->node : 0, f ? off : 0);
+    struct node *n = f && !f->ops->mmap ? f->node : 0; if (f && f->ops->backing && !(n = f->ops->backing(f, &off, ALIGN_UP(len, PAGE)))) return -EINVAL;
+    return vm_map(PROC->mm, a, len, prot, (fl & 3) == 3 ? (fl & ~2u) : fl, f, n, f ? off : 0);
 }
 static s64 sys_brk(u64 a) {
     struct mm *m = PROC->mm; if (a < m->brk0) return m->brk;
