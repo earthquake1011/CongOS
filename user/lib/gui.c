@@ -1,5 +1,6 @@
 #include "gui.h"
-window win = {.fd = -1}; static bool redraw;
+// win.s is private: a program draws there, and win_flush() copies what has changed into the memory that the desktop reads. So nobody ever sees a half-drawn window.
+window win = {.fd = -1}; static bool redraw, fresh; static rect overs[200]; static int novers, omx = -1, omy = -1;
 int desk_connect(void) { int f = SC(41, 1, 1 | O_CLOEXEC, 0, 0, 0, 0); struct { u16 f; char p[32]; } a = {1, "/run/desk"}; int r = SC(42, f, &a, 14, 0, 0, 0); if (r < 0) { close(f); return r; } return f; }
 int desk_send(int fd, const msg *m, int pass) {
     struct { u64 l; int lv, ty, fd, pad; } cm = {20, 1, 1, pass, 0}; struct iovec iv = {(void *)m, sizeof *m}; struct { void *n; u64 nl; void *i; u64 il; void *c; u64 cl; u64 fl; } mh = {0, 0, &iv, 1, pass >= 0 ? &cm : 0, pass >= 0 ? 24 : 0, 0}; return SC(46, fd, &mh, 0, 0, 0, 0);
@@ -8,16 +9,24 @@ static bool buffer(int w, int h) {
     int f = memfd("win"); u64 n = ((u64)w * h * 4 + 4095) & ~4095ull; if (f < 0 || ftruncate(f, n) < 0) return false;
     u32 *p = mmap(0, n, 3, 1, f, 0); if ((s64)p < 0 && (s64)p > -4096) { close(f); return false; }
     if (win.map) munmap(win.map, win.maplen);
-    win.map = p; win.maplen = n; win.s = surf_wrap(p, w, h, w); msg m = {.type = M_WIN, .a = w, .b = h, .c = win.desk, .d = win.flags}; strlcpy(m.s, win.title, 64); strlcpy(m.s + 64, win.icon ? win.icon : "file", 32); desk_send(win.fd, &m, f); close(f); return true;
+    win.map = p; win.maplen = n; fresh = true; free(win.s.px); win.s = surf_new(w, h); memset(win.s.px, 0, (u64)w * h * 4); msg m = {.type = M_WIN, .a = w, .b = h, .c = win.desk, .d = win.flags}; strlcpy(m.s, win.title, 64); strlcpy(m.s + 64, win.icon ? win.icon : "file", 32); desk_send(win.fd, &m, f); close(f); return true;
 }
 static const char *opened; bool win_open(const char *t, int w, int h) { fonts_init(); look_load(); opened = t; t = T(t); win.fd = desk_connect(); if (win.fd < 0) { dprintf(2, "no desktop: %s\n", strerr(win.fd)); return false; } strlcpy(win.title, t, 64); redraw = true; return buffer(w, h); }
 void win_plain(bool on) { static bool was; if (on == was) return; was = on; msg m = {.type = M_PLAIN, .a = on}; desk_send(win.fd, &m, -1); }      // for passwords: no Telex
 void win_title(const char *t) { if (!strcmp(t, win.title)) return; strlcpy(win.title, t, 64); msg m = {.type = M_TITLE}; strlcpy(m.s, t, 64); desk_send(win.fd, &m, -1); }
 void win_damage(rect r) { win.dirty = rect_or(win.dirty, rect_and(r, (rect){0, 0, win.s.w, win.s.h})); }
 void win_redraw(void) { redraw = true; }
+// hover() tells whether the mouse is on r, and remembers r; hover_moved() then knows whether a movement changed anything that was drawn.
+bool hover(rect r) { if (novers < NELEM(overs)) overs[novers++] = r; return rect_has(r, omx, omy); }
+bool hover_moved(int x, int y) { bool c = novers == NELEM(overs); for (int i = 0; i < novers && !c; i++) c = rect_has(overs[i], x, y) != rect_has(overs[i], omx, omy); omx = x; omy = y; return c; }
+static void changed(int y0, int y1, int x0, int x1) { msg m = {.type = M_DAMAGE, .a = x0, .b = y0, .c = x1 - x0, .d = y1 - y0}; desk_send(win.fd, &m, -1); }
 void win_flush(void) {
-    if (redraw && win.draw) { redraw = false; win.draw(); win.dirty = (rect){0, 0, win.s.w, win.s.h}; }
-    if (win.dirty.w) { msg m = {.type = M_DAMAGE, .a = win.dirty.x, .b = win.dirty.y, .c = win.dirty.w, .d = win.dirty.h}; desk_send(win.fd, &m, -1); win.dirty = (rect){0, 0, 0, 0}; }
+    if (redraw && win.draw) { redraw = false; novers = 0; win.draw(); win.dirty = (rect){0, 0, win.s.w, win.s.h}; } rect d = win.dirty; if (!d.w) return; win.dirty = (rect){0, 0, 0, 0}; u32 *to = win.map; int W = win.s.w;
+    if (fresh) { fresh = false; memcpy(to, win.s.px, (u64)W * win.s.h * 4); changed(0, win.s.h, 0, W); return; }
+    int y0 = -1, y1 = 0, x0 = 0, x1 = 0; for (int y = d.y; y < d.y + d.h; y++) {
+        const u32 *a = win.s.px + (s64)y * W; u32 *b = to + (s64)y * W, o = 0; for (int x = d.x; x < d.x + d.w; x++) o |= a[x] ^ b[x]; if (!o) continue; int l = d.x, r = d.x + d.w; while (a[l] == b[l]) l++; while (a[r - 1] == b[r - 1]) r--; memcpy(b + l, a + l, (r - l) * 4);
+        if (y0 >= 0 && y - y1 > 24) { changed(y0, y1, x0, x1); y0 = -1; } if (y0 < 0) { y0 = y; x0 = l; x1 = r; } y1 = y + 1; x0 = MIN(x0, l); x1 = MAX(x1, r); }      // far apart: two messages
+    if (y0 >= 0) changed(y0, y1, x0, x1);
 }
 bool win_dispatch(void) {
     msg q[16]; int rw = 0, rh = 0; static int off; static char part[sizeof(msg)];

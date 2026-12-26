@@ -12,7 +12,7 @@ typedef struct {
     void (*key)(int code, int mods, int ch); void (*mouse)(int x, int y, int buttons, int changed, int wheel); void (*resized)(void); void (*closed)(void); void (*draw)(void); void (*focus)(bool); void (*drop)(int x, int y, bool self); void (*looked)(void); int flags; bool desk;      // desk: the layer of icons on the wallpaper
 } window;
 extern window win;
-bool win_open(const char *title, int w, int h); void win_title(const char *t); void win_plain(bool on); void win_damage(rect r); void win_redraw(void);
+bool win_open(const char *title, int w, int h); void win_title(const char *t); void win_plain(bool on); void win_damage(rect r); void win_redraw(void); bool hover(rect r); bool hover_moved(int x, int y);
 void win_flush(void);                                               // draw if win_redraw was called, then push damage to the desktop
 bool win_dispatch(void);                                            // handle pending messages; false when the desktop went away
 _Noreturn void win_loop(void); int desk_connect(void); int desk_send(int fd, const msg *m, int passfd);

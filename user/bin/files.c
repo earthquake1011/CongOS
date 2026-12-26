@@ -93,9 +93,7 @@ static void paint_all(void) {
     if (dragging) { rect r = ghost(); int k = 0, f = -1; for (int i = 0; i < n; i++) if (e[i].sel) { k++; if (f < 0 || i == cur) f = i; } if (f >= 0) icon_draw(s, r.x, r.y, 40, e[f].bin ? "trash" : file_icon(e[f].name, e[f].mode)); if (k > 1) { char t[8]; snprintf(t, 8, "%d", k); int w = text_w(f_bold, 12, t, -1) + 12; round_rect(s, (rect){r.x + 28, r.y + 28, w, 20}, 10, C_ACC); text(s, f_bold, 12, r.x + 34, r.y + 42, 0xffffffff, t); } }
     menu_paint(); ask_paint();
 }
-static void paint(rect r) {                                          // painted aside and then copied, so that the desktop never shows a half-drawn picture
-    static surf mem; surf k = win.s; if (mem.w != k.w || mem.h != k.h) { free(mem.px); mem = surf_new(k.w, k.h); } r = rect_and(r, (rect){0, 0, k.w, k.h}); win.s = mem; win.s.clip = r; paint_all(); win.s = k; blit(&win.s, r.x, r.y, &mem, r); win_damage(r);
-}
+static void paint(rect r) { rect all = win.s.clip; win.s.clip = r = rect_and(r, all); paint_all(); win.s.clip = all; win_damage(r); }
 static void paint_win(void) { paint((rect){0, 0, win.s.w, win.s.h}); }
 
 // --- doing things
