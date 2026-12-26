@@ -19,3 +19,6 @@ void glyph_draw(surf *s, font *f, int size, int x, int base, u32 c, u32 code); i
 int font_ascent(font *f, int size); int font_height(font *f, int size);
 bool image_load(const char *path, surf *out);                       // PNG, JPEG, BMP
 u8 *png_make(const surf *s, u64 *len); u64 deflate(const u8 *in, u64 n, u8 *out);
+// Glass and light, see glass.c
+extern const surf *glass_alone; void frost(surf *s, rect r); void streaks(surf *s, rect r); void glassy(surf *s, rect r, int rad, u32 tint); u32 pale(u32 c); void gleam(surf *s, rect r, int rad, int cx, int cy, int far, u32 c, int a);
+void plate(surf *s, rect r, int rad, int a, int x, int y); void row_back(surf *s, rect r, int rad, bool on, bool hot);

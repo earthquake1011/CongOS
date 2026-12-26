@@ -94,7 +94,7 @@ static void draw_row(int y) {
         if (cu && !win.focused) round_frame(s, (rect){k.x, py, cw, ch}, 0, 0xffd8dee9); if (cu && win.focused && curstyle >= 3) fill(s, curstyle >= 5 ? (rect){k.x, py, 2, ch} : (rect){k.x, py + ch - 2, cw, 2}, 0xffd8dee9); x = e;
     }
 }
-static void repaint(void) { int a = rows, b = -1; for (int y = 0; y < rows; y++) if (view || dirty[y]) { draw_row(y); a = MIN(a, y); b = y; if (!view) dirty[y] = false; } if (view) for (int y = 0; y < rows; y++) dirty[y] = false; if (b >= 0) { win_damage((rect){0, a * ch + 4, win.s.w, (b - a + 1) * ch}); menu_paint(); } }
+static void repaint(void) { if (menu_open()) { bool any = false; for (int y = 0; y < rows; y++) any |= dirty[y]; if (!any) return; fill(&win.s, (rect){0, 0, win.s.w, win.s.h}, DBG); for (int y = 0; y < rows; y++) dirty[y] = true; } int a = rows, b = -1; for (int y = 0; y < rows; y++) if (view || dirty[y]) { draw_row(y); a = MIN(a, y); b = y; if (!view) dirty[y] = false; } if (view) for (int y = 0; y < rows; y++) dirty[y] = false; if (b >= 0) { win_damage((rect){0, a * ch + 4, win.s.w, (b - a + 1) * ch}); menu_paint(); } }
 static void all(void) { for (int y = 0; y < rows; y++) dirty[y] = true; }
 static void full(void) { fill(&win.s, (rect){0, 0, win.s.w, win.s.h}, DBG); all(); repaint(); }
 static void layout(void) {

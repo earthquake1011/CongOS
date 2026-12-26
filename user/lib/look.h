@@ -23,4 +23,5 @@ extern const char *const langs[][2]; extern const int nlangs;        // short na
 #define C_RED look.red
 #define C_FIELD look.field
 #define C_SEL SEE(look.acc, 0x60)
+#define POP(a) SEE(look.pop, sheer ? look.light ? 0xa8 : 0x9c : 255)      // the tint of menus
 #define HI(a) SEE(look.light ? 0 : 0xffffff, a)                      // a veil that sets something apart from what is below
