@@ -248,6 +248,16 @@ s64 do_futex(u32 *a, int op, u32 val, u64 to, u32 *b, u32 v3) {
         }
         return n + moved;
     }
+    case 6: case 13: case 8: {                                      // LOCK_PI: the word holds the number of the thread that has the lock; whoever lets go hands it to the first that waits. Nobody gets more processor time for holding one
+        if (!(q = fbucket(a, &k, pv))) return -EFAULT; u64 dl = 0; if (to && op != 8) { if (!user_ok((void *)to, 16, false)) return -EFAULT; dl = ts_ns((u64 *)to); if (op == 6 || real) { u64 off = wall_ns() - now_ns(); dl = dl > off ? dl - off : 1; } dl = MAX(dl, 1); }
+        u32 me = pid_num(cur->tid); for (bool waited = false;;) {
+            if (!user_ok(a, 4, true)) return -EFAULT; u32 v = __atomic_load_n(a, __ATOMIC_SEQ_CST), own = v & 0x3fffffff; if (own == me) return waited ? 0 : -EDEADLK; bool more = false, lives = !pv; for (struct thread *t = q->head; t; t = t->next) more |= t->futex_key == k.off && t->futex_obj == k.obj; for (struct thread *t = PROC->threads; t && own; t = t->sibling) lives |= pid_num(t->tid) == (int)own;
+            if (!own || (!lives && waited)) { if (__atomic_compare_exchange_n(a, &v, me | (own ? 1u << 30 : v & 1u << 30) | (more ? 1u << 31 : 0), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return 0; continue; } if (!lives) return -ESRCH; if (op == 8) return -EAGAIN;
+            if (!(v >> 31) && !__atomic_compare_exchange_n(a, &v, v | 1u << 31, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue; if (dl && now_ns() >= dl) return -ETIMEDOUT; if (sig_pending()) return -ERESTART;
+            u64 look = now_ns() + 1000000000; cur->futex_key = k.off; cur->futex_obj = k.obj; wait_on(q, dl ? MIN(dl, look) : look); cur->futex_key = 0; waited = true; } }      // looks once a second whether the owner still lives
+    case 7: {                                                       // UNLOCK_PI
+        if (!(q = fbucket(a, &k, pv))) return -EFAULT; for (;;) { if (!user_ok(a, 4, true)) return -EFAULT; u32 v = __atomic_load_n(a, __ATOMIC_SEQ_CST); if ((v & 0x3fffffff) != (u32)pid_num(cur->tid)) return -EPERM; struct thread *w = 0; bool more = false; for (struct thread *t = q->head; t; t = t->next) if (t->futex_key == k.off && t->futex_obj == k.obj) { if (w) more = true; else w = t; }
+            if (!__atomic_compare_exchange_n(a, &v, w ? pid_num(w->tid) | (more ? 1u << 31 : 0) : 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue; if (w) { w->futex_key = 0; thread_wake(w); } return 0; } }
     case 5: {                                                       // WAKE_OP
         if (!user_ok(b, 4, true)) return -EFAULT;
         u32 o = v3 >> 28 & 7, c = v3 >> 24 & 15, arg = v3 >> 12 & 0xfff, cmp = v3 & 0xfff, old = *(volatile u32 *)b; if (v3 >> 31) arg = 1u << arg;

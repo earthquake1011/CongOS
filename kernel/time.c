@@ -36,7 +36,8 @@ void time_init(void) {
     wall0 = rtc_read(); lapic_calibrate();
 }
 
+static void not_ahead(struct node *n, u64 now) { for (; n; n = n->next) { if (n->mtime > now) n->mtime = now; if (n->child) not_ahead(n->child, now); } }
 void clock_local(void) {                                            // real computers shared with Windows keep local time in the clock chip; virtual machines keep UTC
     if (in_vm) return;
-    struct node *n = path_lookup(root, "/etc/timezone", true); char b[8] = {0}; if (IS_ERR(n)) return; node_read(n, b, 7, 0); node_put(n); s64 h = 0; bool neg = b[0] == '-'; for (char *p = b + neg; *p >= '0' && *p <= '9'; p++) h = h * 10 + *p - '0'; wall0 -= (neg ? -h : h) * 3600 * 1000000000ll;
+    struct node *n = path_lookup(root, "/etc/timezone", true); char b[8] = {0}; if (IS_ERR(n)) return; node_read(n, b, 7, 0); node_put(n); s64 h = 0; bool neg = b[0] == '-'; for (char *p = b + neg; *p >= '0' && *p <= '9'; p++) h = h * 10 + *p - '0'; wall0 -= (neg ? -h : h) * 3600 * 1000000000ll; not_ahead(root, wall_ns());      // what was made until now has the time of the clock chip
 }

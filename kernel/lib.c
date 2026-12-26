@@ -51,19 +51,22 @@ int vsnprintf(char *out, size_t cap, const char *f, va_list ap) {
 int snprintf(char *b, size_t n, const char *f, ...) { va_list a; va_start(a, f); int r = vsnprintf(b, n, f, a); va_end(a); return r; }
 #include "font.h"
 extern int generation; void power_reset(void);
-char klog[65536]; u32 klog_len; u32 *con_fb, con_w, con_h, con_pitch; bool in_vm;
+// The log: the start of the system stays for good, of the rest the newest part. klog_len counts everything that was ever written.
+enum { KEEP = 32768, TURN = 229376 }; static char klog[KEEP + TURN]; u64 klog_len;
+u64 klog_skip(u64 at) { return at >= KEEP && klog_len > KEEP + TURN && at < klog_len - TURN ? klog_len - TURN : at; }      // the first place from there on that still exists
+char klog_at(u64 at) { return klog[at < KEEP ? at : KEEP + (at - KEEP) % TURN]; } u32 *con_fb, con_w, con_h, con_pitch; bool in_vm;
 static void glyph(u32 x, u32 y, int k, char c, u32 col) { if (c < 32 || c > 126) return; for (int j = 0; j < 16 * k; j++) for (int i = 0; i < 8 * k; i++) if (font8x16[c - 32][j / k] >> (7 - i / k) & 1) con_fb[(y + j) * con_pitch + x + i] = col; }
 void con_show(const char *title) {                                  // a plain screen with the end of the log, meant to be photographed
     if (!con_fb) return;
     for (u32 y = 0; y < con_h; y++) for (u32 x = 0; x < con_w; x++) con_fb[y * con_pitch + x] = 0xff101b33;
     int k = con_w >= 1600 ? 2 : 1; u32 x = 40; for (const char *p = title; *p && x + 16 * k < con_w; p++, x += 16 * k) glyph(x, 40, 2 * k, *p, 0xffffffff);
-    u32 cols = (con_w - 80) / (8 * k), rows = (con_h - 80 - 48 * k) / (17 * k), start = klog_len, n = 0, w = 0; while (start && n < rows) { start--; if (klog[start] == '\n') { n++; w = 0; } else if (++w == cols) { n++; w = 0; } }
-    u32 cx = 0, cy = 0; for (u32 i = start; i < klog_len && cy < rows; i++) { if (klog[i] == '\n' || cx == cols) { cx = 0; cy++; if (klog[i] == '\n') continue; } if (cy < rows) glyph(40 + cx++ * 8 * k, 40 + 48 * k + cy * 17 * k, k, klog[i], 0xffc8d4ee); }
+    u32 cols = (con_w - 80) / (8 * k), rows = (con_h - 80 - 48 * k) / (17 * k), n = 0, w = 0; u64 start = klog_len; while (start && klog_skip(start - 1) == start - 1 && n < rows) { start--; if (klog_at(start) == '\n') { n++; w = 0; } else if (++w == cols) { n++; w = 0; } }
+    u32 cx = 0, cy = 0; for (u64 i = start; i < klog_len && cy < rows; i++) { if (klog_at(i) == '\n' || cx == cols) { cx = 0; cy++; if (klog_at(i) == '\n') continue; } if (cy < rows) glyph(40 + cx++ * 8 * k, 40 + 48 * k + cy * 17 * k, k, klog_at(i), 0xffc8d4ee); }
 }
 void kprintf(const char *f, ...) {
     char b[512]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a);
     for (char *p = b; *p; p++) {
-        if (klog_len < sizeof klog) klog[klog_len++] = *p;
+        klog[klog_len < KEEP ? klog_len : KEEP + (klog_len - KEEP) % TURN] = *p; klog_len++;
         for (int i = 0; i < 10000 && !(inb(0x3fd) & 0x20); i++);
         outb(0x3f8, *p);
     }

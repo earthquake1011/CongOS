@@ -5,6 +5,8 @@ static int fails; static char big[8 << 20];
 static volatile int got; static void on_sig(int s) { got = s; }
 static volatile u32 fut, count, stop;
 static int tfn(void *a) { (void)a; for (int i = 0; i < 20000; i++) { u32 z = 0; while (!__atomic_compare_exchange_n(&fut, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { SC(202, &fut, 0x80, 1, 0, 0, 0); z = 0; } count++; __atomic_store_n(&fut, 0, __ATOMIC_RELEASE); SC(202, &fut, 0x81, 1, 0, 0, 0); } return 0; }
+static u32 pil; static int pifn(void *a) { (void)a; u32 me = SC(186, 0, 0, 0, 0, 0, 0); for (int i = 0; i < 20000; i++) { u32 z = 0; if (!__atomic_compare_exchange_n(&pil, &z, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) while (SC(202, &pil, 0x86, 0, 0, 0, 0)) {} count++; z = me; if (!__atomic_compare_exchange_n(&pil, &z, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) SC(202, &pil, 0x87, 0, 0, 0, 0); } return 0; }
+static int piheld(void *a) { (void)a; SC(202, &pil, 0x86, 0, 0, 0, 0); sleep_ms(200); SC(202, &pil, 0x87, 0, 0, 0, 0); return 0; }
 static int spin(void *a) { double x = 1.0 + (u64)a; u64 n = 0; while (!stop) { x = x * 1.0000001 + 0.5; n++; if (x > 1e9) x = 1; } *(u64 *)((u64 *)big + 512 * (u64)a) = n; return x < 0; }
 static volatile u32 gate, woken; static int waiter(void *a) { (void)a; while (!gate) SC(202, &gate, 0x80, 0, 0, 0, 0); __atomic_add_fetch(&woken, 1, __ATOMIC_SEQ_CST); return 0; }
 static u32 ctid[16];
@@ -163,6 +165,10 @@ int main(int argc, char **argv) {
     c = fork(); if (!c) { SC(1, 1, 8, 1, 0, 0, 0); *(volatile int *)8 = 1; exit(0); } waitpid(c, &st, 0); OK((st & 127) == SIGSEGV);
     // threads and futexes
     t = now_ns(); for (int i = 0; i < 4; i++) thread(i, tfn, 0); for (int i = 0; i < 4; i++) join(i); OK(count == 80000); dprintf(1, "test: 80000 contended lock/unlock in %lu us\n", (now_ns() - t) / 1000);
+    // locks that belong to somebody
+    count = 0; for (int i = 0; i < 4; i++) thread(i, pifn, 0); for (int i = 0; i < 4; i++) join(i); OK(count == 80000 && !pil); { u32 l = 0; int me2 = SC(186, 0, 0, 0, 0, 0, 0); OK(!SC(202, &l, 0x86, 0, 0, 0, 0) && l == (u32)me2); OK(SC(202, &l, 0x86, 0, 0, 0, 0) == -35); OK(!SC(202, &l, 0x87, 0, 0, 0, 0) && !l && SC(202, &l, 0x87, 0, 0, 0, 0) == -EPERM); l = 0x3ffffff0; OK(SC(202, &l, 0x86, 0, 0, 0, 0) == -3); pil = 0; thread(0, piheld, 0); sleep_ms(30); u64 to[2]; SC(228, 0, to, 0, 0, 0, 0); to[1] += 50000000; if (to[1] >= 1000000000) { to[0]++; to[1] -= 1000000000; } OK(SC(202, &pil, 0x86, 0, to, 0, 0) == -110); OK(SC(202, &pil, 0x88, 0, 0, 0, 0) == -EAGAIN); OK(!SC(202, &pil, 0x86, 0, 0, 0, 0)); SC(202, &pil, 0x87, 0, 0, 0, 0); join(0); OK(!pil); }
+    // the log keeps its start and its end
+    { int k = open("/dev/kmsg", O_RDWR, 0); char line[128]; for (int i = 0; i < 3000; i++) { int n = snprintf(line, 128, "fill %06d ...............................................................................\n", i); write(k, line, n); } write(k, "the very last line\n", 19); close(k); u64 n = 0; char *t = read_file("/dev/kmsg", &n); OK(t && n > 200000 && !strncmp(t, "CongOS kernel", 13) && strstr(t, "the very last line") && strstr(t, "fill 002999") && strstr(t, "fill 000100 ") && !strstr(t, "fill 000400 ") && strstr(t, "fill 000700 ")); free(t); }
     // waiters must survive a fork, which moves the page the futex is on
     for (int i = 0; i < 4; i++) thread(i, waiter, 0); sleep_ms(20); c = fork(); if (!c) { sleep_ms(60); exit(0); } gate = 1; SC(202, &gate, 0x81, 100, 0, 0, 0); for (int i = 0; i < 100 && woken < 4; i++) sleep_ms(1); OK(woken == 4); if (woken == 4) for (int i = 0; i < 4; i++) join(i); waitpid(c, 0, 0);
     // real parallelism with floating point state

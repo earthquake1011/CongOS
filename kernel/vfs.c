@@ -202,7 +202,7 @@ static s64 null_read(struct file *f, void *b, u64 n, s64 *p) { return 0; }
 static s64 null_write(struct file *f, const void *b, u64 n, s64 *p) { return n; }
 static s64 zero_read(struct file *f, void *b, u64 n, s64 *p) { memset(b, 0, n); return n; }
 static s64 rand_read(struct file *f, void *b, u64 n, s64 *p) { rng_bytes(b, n); return n; }
-static s64 log_read(struct file *f, void *b, u64 n, s64 *p) { if (*p >= klog_len) return 0; n = MIN(n, (u64)(klog_len - *p)); memcpy(b, klog + *p, n); *p += n; return n; }
+static s64 log_read(struct file *f, void *b, u64 n, s64 *p) { u64 i = 0; char *o = b; while (i < n && (*p = klog_skip(*p)) < (s64)klog_len) o[i++] = klog_at((*p)++); return i; }
 static s64 log_write(struct file *f, const void *b, u64 n, s64 *p) { char t[256]; for (u64 o = 0; o < n;) { u64 c = MIN(n - o, 255); memcpy(t, (const u8 *)b + o, c); t[c] = 0; kprintf("%s", t); o += c; } return n; }
 static const struct fops null_ops = {.read = null_read, .write = null_write}, zero_ops = {.read = zero_read, .write = null_write},
     rand_ops = {.read = rand_read, .write = null_write}, log_ops = {.read = log_read, .write = log_write};

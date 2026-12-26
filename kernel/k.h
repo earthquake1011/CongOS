@@ -25,7 +25,7 @@ int vsnprintf(char *, size_t, const char *, va_list);
 int snprintf(char *, size_t, const char *, ...) __attribute__((format(printf, 3, 4)));
 void kprintf(const char *, ...) __attribute__((format(printf, 1, 2)));
 _Noreturn void panic(const char *, ...) __attribute__((format(printf, 1, 2)));
-extern char klog[]; extern u32 klog_len;
+extern u64 klog_len; u64 klog_skip(u64); char klog_at(u64);
 extern u32 *con_fb, con_w, con_h, con_pitch; void con_show(const char *title);      // error screen
 void swirl_paint(void); void swirl_init(void); void swirl_run(void); int swirl_stop(void); void swirl_again(void);      // the yin and yang while the system starts, swirl.c
 extern bool in_vm;
