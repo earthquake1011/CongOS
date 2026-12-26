@@ -3,7 +3,7 @@
 //   psp go        does it;  psp queue  only opens the queue and closes it again
 // Follows psp_v12_0.c, amdgpu_psp.c and psp_gfx_if.h of Linux's amdgpu driver, Copyright Advanced Micro Devices, Inc., MIT licence (text in kernel/display.c).
 #include "lab.h"
-#define FW "/D/gpu-reference/firmware/renoir_"
+#define FW "/lib/firmware/amdgpu/renoir_"
 enum { AT = 64 << 20, QUEUE = AT, CMD = AT + 0x1000, FENCE = AT + 0x2000, BUF = AT + 0x100000, BUFSZ = 1 << 20, TMR = 96 << 20, TMRSZ = 4 << 20 };      // places in the chip's memory, behind the picture on the screen
 static volatile u32 *vm; static u64 mc, pa; static bool go; static u32 wptr, fence;
 static void die(const char *t) { printf("STOP: %s\n", t); quit(); }

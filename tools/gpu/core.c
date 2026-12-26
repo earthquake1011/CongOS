@@ -5,7 +5,7 @@
 static volatile u32 *gv; static u32 gr(u32 r) { return rd(r); } static void gw(u32 r, u32 v) { wr(r, v); } static void g_ms(int n) { sleep_ms(n); } static u64 g_now(void) { return now_ns(); }
 #define g_say(...) (printf(__VA_ARGS__), flush())
 static void gv_fresh(void) { wr(0xf20 + 0xd1, 1); __asm__ volatile("mfence"); } static void gv_done(void) { __asm__ volatile("sfence"); (void)gv[(65 << 20) / 4 - 1]; __asm__ volatile("mfence"); sleep_ms(1); }
-static void *g_file(const char *n, u64 *l) { char p[100]; snprintf(p, 100, "/D/gpu-reference/firmware/renoir_%s.bin", n); return read_file(p, l); }
+static void *g_file(const char *n, u64 *l) { char p[100]; snprintf(p, 100, "/lib/firmware/amdgpu/renoir_%s.bin", n); return read_file(p, l); }
 static void *g_pages(int o, u64 *phys) { u64 a[4] = {o}; if (SC(16, lab, 2, a, 0, 0, 0) < 0) return 0; *phys = a[0]; void *p = mmap(0, 4096ull << o, 3, 1, lab, (1ull << 41) + a[0]); return (s64)p < 0 && (s64)p > -4096 ? 0 : p; }
 #include "../../kernel/gpu_core.h"
 enum { PW = 1920, PH = 1080, PICPAGES = (PW * PH * 4 + 4095) / 4096 };
