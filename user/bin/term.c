@@ -26,7 +26,8 @@ static void putch(u32 c) {
     if (insert) memmove(at(cy) + cx + w, at(cy) + cx, (cols - cx - w) * sizeof(cell));
     cell *k = at(cy) + cx; *k = pen; k->ch = c; if (w == 2) { k->at |= 32; k[1] = pen; k[1].ch = ' '; k[1].at |= 64; } dirty[cy] = true; cx += w; if (cx >= cols) { cx = cols - 1; wrapn = true; }
 }
-static void reply(const char *s) { write(mt, s, strlen(s)); }
+static char ob[4096]; static int obn; static void reply_flush(void) { if (obn) write(mt, ob, obn); obn = 0; }      // keys that came together go on together, so a corrected word appears at once
+static void out(const char *s, int n) { if (obn + n > (int)sizeof ob) reply_flush(); if (n > (int)sizeof ob) { write(mt, s, n); return; } memcpy(ob + obn, s, n); obn += n; } static void reply(const char *s) { out(s, strlen(s)); }
 static void setalt(bool on) { if (on == inalt) return; sel = selecting = false; cell *t = scr; scr = alt; alt = t; inalt = on; view = 0; if (on) for (int y = 0; y < rows; y++) blank(y, 0, cols); for (int y = 0; y < rows; y++) dirty[y] = true; }
 static int ps[32], np; static char priv, inter; static char osc[100000]; static int on;                        // long enough for 75 KB of copied text
 static void sgr(void) {
@@ -129,8 +130,8 @@ static void key(int code, int mods, int c) {
     int t = code == K_INS ? 2 : code == K_DEL ? 3 : code == K_PGUP ? 5 : code == K_PGDN ? 6 : code >= 63 && code <= 68 ? (const u8[]){15, 17, 18, 19, 20, 21}[code - 63] : code == 87 ? 23 : code == 88 ? 24 : 0; if (t) { if (m > 1) snprintf(b, 16, "\033[%d;%d~", t, m); else snprintf(b, 16, "\033[%d~", t); reply(b); return; }
     if (code >= K_F1 && code <= K_F4) { snprintf(b, 16, "\033O%c", 'P' + code - K_F1); reply(b); return; }
     if (code == K_TAB && mods & 1) { reply("\033[Z"); return; } if (code == K_BS) { reply(mods & (MOD_ALT | MOD_CTRL) ? mods & MOD_ALT ? "\033\x7f" : "\x17" : "\x7f"); return; } if (c == '\n') { reply(mods & (MOD_ALT | MOD_SHIFT) ? "\033\r" : "\r"); return; } if (!c) return;
-    if (mods & MOD_CTRL) { int l = c | 32; if (l >= 'a' && l <= 'z') c = l - 96; else if (c == ' ' || c == '2' || c == '@') { b[0] = 0; write(mt, b, 1); return; } else if (c >= '[' && c <= '_') c -= 64; else if (c == '/' || c == '-') c = 31; else return; }
-    int n = 0; if (mods & MOD_ALT) b[n++] = 27; n += utf8_put(b + n, c); write(mt, b, n);
+    if (mods & MOD_CTRL) { int l = c | 32; if (l >= 'a' && l <= 'z') c = l - 96; else if (c == ' ' || c == '2' || c == '@') { b[0] = 0; out(b, 1); return; } else if (c >= '[' && c <= '_') c -= 64; else if (c == '/' || c == '-') c = 31; else return; }
+    int n = 0; if (mods & MOD_ALT) b[n++] = 27; n += utf8_put(b + n, c); out(b, n);
 }
 // --- links: http, https and www addresses in the text, also across wrapped lines. A click opens them in the browser.
 static bool link_at(int x, int y, char *o, int cap) {                // sets hx0..hy1 when there is one
@@ -169,7 +170,7 @@ int main(int argc, char **argv) {
     if (!(pid = fork())) { setsid(); char p[32]; snprintf(p, 32, "/dev/pts/%d", id); int s = open(p, O_RDWR, 0); ioctl(s, 0x540e, 0); for (int i = 0; i < 3; i++) dup2(s, i); if (s > 2) close(s); setenv("TERM", "xterm-256color"); setenv("COLORTERM", "truecolor"); char *sh[] = {"/bin/sh", 0}; int e = execvp(argc > 1 ? argv[1] : sh[0], argc > 1 ? argv + 1 : sh); dprintf(2, "%s: %s\n", argc > 1 ? argv[1] : sh[0], strerr(e)); exit(127); }
     fcntl(mt, 4, O_NONBLOCK); win.key = key; win.mouse = mousef; win.resized = layout; win.draw = full; win.focus = onfocus; static u8 b[65536];
     for (;;) {
-        win_flush(); struct pollfd p[2] = {{win.fd, POLLIN, 0}, {mt, POLLIN, 0}}; poll(p, 2, -1); if (p[0].revents && !win_dispatch()) return 0;
+        reply_flush(); win_flush(); struct pollfd p[2] = {{win.fd, POLLIN, 0}, {mt, POLLIN, 0}}; poll(p, 2, -1); if (p[0].revents && !win_dispatch()) return 0; reply_flush();
         if (p[1].revents) { s64 n; u64 t = now_ns(); int oy = cy; while ((n = read(mt, b, sizeof b)) > 0) { feed(b, n); if (now_ns() - t > 8000000) break; } dirty[MIN(oy, rows - 1)] = dirty[cy] = true; if (n == -EIO || n == 0) return 0; }   // draw at most ~120 times a second under load
         repaint();
     }
