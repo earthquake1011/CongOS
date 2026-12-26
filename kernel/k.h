@@ -66,6 +66,7 @@ extern u64 mem_total, mem_free; extern u64 kernel_cr3;
 #define PTE_SHARED (1ull << 9)            // software bit: MAP_SHARED, never copy on write
 #define PTE_NX (1ull << 63)
 #define PTE_ADDR 0x000ffffffffff000ull
+#define PTE_DEV 0x200ull                                              // ours: memory of a device or lent to one. A program only looks at it, so it is not given back when the program ends
 u64 *pte_get(u64 *pml4, u64 va, bool create);
 
 // intr.c

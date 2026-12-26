@@ -10,7 +10,7 @@ struct mm *mm_new(void) {
 static void vma_free(struct vma *v) { if (v->node) node_put(v->node); kfree(v); }
 static void free_tables(u64 *t, int level, int n) {
     for (int i = 0; i < n; i++) if (t[i] & PTE_P) {
-        if (level > 1) free_tables(P2V(t[i] & PTE_ADDR), level - 1, 512); else page_unref(t[i] & PTE_ADDR);
+        if (level > 1) free_tables(P2V(t[i] & PTE_ADDR), level - 1, 512); else if (!(t[i] & PTE_DEV)) page_unref(t[i] & PTE_ADDR);
     }
     breathe();                                                      // nobody else can see this address space any more
     page_free(t, 0);
@@ -50,12 +50,13 @@ static u64 *next_pte(u64 cr3, u64 *a, u64 e) {
 }
 static void flush(struct mm *m) { if (read_cr3() == m->cr3) write_cr3(m->cr3); if (m->users > 1 || m->refs > 1) tlb_shootdown(m->cr3); }
 static void zap(struct mm *m, u64 s, u64 e) {
-    u64 batch[128]; int n = 0; u64 *p;
+    u64 batch[128]; int n = 0; bool dev = false; u64 *p;
     for (u64 a = s; (p = next_pte(m->cr3, &a, e)); a += PAGE) {
+        if (*p & PTE_DEV) { *p = 0; dev = true; continue; }
         batch[n++] = *p & PTE_ADDR; *p = 0;
         if (n == 128) { flush(m); m->rss -= n; while (n) page_unref(batch[--n]); breathe(); }
     }
-    m->rss -= n; if (n) { flush(m); while (n) page_unref(batch[--n]); }
+    m->rss -= n; if (n || dev) flush(m); while (n) page_unref(batch[--n]);
 }
 int vm_unmap(struct mm *m, u64 s, u64 len) {
     u64 e = s + ALIGN_UP(len, PAGE);
@@ -117,7 +118,7 @@ int vm_protect(struct mm *m, u64 s, u64 len, u32 prot) {
             touched = true;                                         // writes re-fault, which sorts out copy on write
             if (!v->prot) { *p = (*p & ~(PTE_U | PTE_W)); continue; }
             bool w = v->prot & PROT_WRITE && ((v->flags & MAP_SHARED && *p & PTE_W) || v->phys);
-            *p = (*p & (PTE_ADDR | PTE_WT | PTE_CD | 1 << 7)) | pte_flags(v, w);
+            *p = (*p & (PTE_ADDR | PTE_WT | PTE_CD | PTE_DEV | 1 << 7)) | pte_flags(v, w);
         }
     }
     if (touched) flush(m);
@@ -154,7 +155,7 @@ struct mm *mm_fork(struct mm *m) {
         for (u64 a = v->start; (p = next_pte(m->cr3, &a, v->end)); a += PAGE) {
             if (!v->phys) *p &= ~PTE_W;
             u64 *q = pte_get(P2V(n->cr3), a, true); if (!q) { flush(m); mm_put(n); return 0; }
-            page_ref(*p & PTE_ADDR); *q = *p; n->rss++; if (!(++k & 127)) breathe();
+            if (!(*p & PTE_DEV)) { page_ref(*p & PTE_ADDR); n->rss++; } *q = *p; if (!(++k & 127)) breathe();
         }
     }
     flush(m); return n;
@@ -164,7 +165,7 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
     if (!v || v->start > a || v->dying) return false;
     if (write ? !(v->prot & PROT_WRITE) : exec ? !(v->prot & PROT_EXEC) : !v->prot) return false;
     u64 *p = pte_get(P2V(m->cr3), a, true); if (!p) return false;
-    if (v->phys) { *p = (v->phys + a - v->start) | v->attr | pte_flags(v, v->prot & PROT_WRITE); return true; }
+    if (v->phys) { *p = (v->phys + a - v->start) | PTE_DEV | v->attr | pte_flags(v, v->prot & PROT_WRITE); return true; }
     if (!zero_pa) { void *z = page_zalloc(0); if (!z) return false; zero_pa = V2P(z); page_pin(zero_pa); }      // shared by all memory that was only read so far
     if (*p & PTE_P) {
         if (!write || *p & PTE_W) { *p |= PTE_U; invlpg(a); return true; }          // another CPU got here first
