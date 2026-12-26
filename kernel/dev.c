@@ -5,6 +5,7 @@ static u64 fb_mmap(struct file *f, u64 off, u64 len, u64 *attr) { if (off + len 
 bool display_beat(u64 *at, u64 *every);
 static s64 fb_ioctl(struct file *f, u32 c, u64 a) { if (c == 0x46f0) { if (!user_ok((void *)a, 16, true)) return -EFAULT; u64 v[2]; if (!display_beat(v, v + 1)) return -ENOTTY; memcpy((void *)a, v, 16); return 0; } if (c == 0x46f1) { if (!user_ok((void *)a, 4, true)) return -EFAULT; int v = swirl_stop(); if (v < 0) return -ENOTTY; *(int *)a = v; return 0; } if (c != 0x4600) return -ENOTTY; if (!user_ok((void *)a, 16, true)) return -EFAULT; u32 *o = (void *)a; o[0] = fb.fb_w; o[1] = fb.fb_h; o[2] = fb.fb_pitch; o[3] = fb.fb_bgr; return 0; }
 static const struct fops fb_ops = {.mmap = fb_mmap, .ioctl = fb_ioctl};
+const struct bootinfo *fb_of(struct file *f) { return f && f->ops == &fb_ops ? &fb : 0; }      // for the graphics chip: whoever holds the screen may let it draw there
 void fb_init(struct bootinfo *b) { fb = *b; if (fb.fb_phys) dev_add("fb0", &fb_ops, 0)->rdev = 29 << 8; }
 
 // All input devices feed one queue of evdev-style records.
