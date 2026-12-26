@@ -97,7 +97,7 @@ s64 vm_map(struct mm *m, u64 addr, u64 len, u32 prot, u32 flags, struct file *f,
         v->attr = 0; v->phys = f->ops->mmap(f, off, len, &v->attr);
         if (!v->phys) { kfree(v); return -ENODEV; }
     } else if (node) { node_get(node); v->node = node; }
-    else if (flags & MAP_SHARED) v->node = node_new(0, "shm", S_REG | 0600), v->node->size = len, v->off = 0;
+    else if (flags & MAP_SHARED) v->node = node_new(0, "shm", S_REG | 0600), v->node->size = len, v->node->vol = true, v->off = 0;
     struct vma **p = link_of(m, addr); v->next = *p; *p = v;
     if (v->next && mergeable(v, v->next)) { struct vma *n = v->next; v->end = n->end; v->next = n->next; kfree(n); }
     m->hint = v; return addr;
@@ -188,11 +188,12 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
         }
         bool w = write && v->flags & MAP_SHARED;                    // later writes fault once more, which marks the page dirty
         if (w) { fs_adopt(nd); nd->smap = true; fs_page_dirty(nd, idx); }
+        if (w && nd->vol && !nd->nx && !(nd->nops && nd->nops->readpage) && a > v->start && a >> 12 & 511 && p[-1] & PTE_P && mem_free > mem_total / 8) for (u64 i = 1; i < 16 && a + i * PAGE < v->end && idx + i < ALIGN_UP(nd->size, PAGE) >> 12; i++) { if (idx + i < nd->npages && nd->pages[idx + i]) continue; void *z = page_zalloc(0); if (!z) break; if (!node_setpage(nd, idx + i, z)) { page_free(z, 0); break; } }
         page_ref(V2P(pg)); m->rss++; *p = V2P(pg) | pte_flags(v, w);
         for (u64 i = 1, b = a + PAGE; i < 16 && b < v->end && (b >> 12 & 511); i++, b += PAGE) {   // map cached neighbours too
             if (idx + i >= v->node->npages || !v->node->pages[idx + i]) break;
             if (p[i] & PTE_P) continue;
-            u64 pa = V2P(v->node->pages[idx + i]); page_ref(pa); m->rss++; p[i] = pa | pte_flags(v, false);
+            u64 pa = V2P(v->node->pages[idx + i]); page_ref(pa); m->rss++; p[i] = pa | pte_flags(v, w && nd->vol);      // files in memory need no notes about what has changed
         }
         return true;
     }
@@ -203,9 +204,23 @@ bool vm_fault(struct mm *m, u64 addr, bool write, bool exec) {
 void vm_wrprotect(struct node *n) {                                  // so that writes after this point mark their pages dirty again
     for (struct proc *q = procs; q; q = q->next) if (q->mm) { bool hit = false; for (struct vma *v = q->mm->vmas; v; v = v->next) if (v->node == n && v->flags & MAP_SHARED) { u64 *p; for (u64 a = v->start; (p = next_pte(q->mm->cr3, &a, v->end)); a += PAGE) if (*p & PTE_W) { *p &= ~PTE_W; hit = true; } } if (hit) { flush(q->mm); if (read_cr3() != q->mm->cr3) tlb_shootdown(q->mm->cr3); } }
 }
+// New memory that is written from one end to the other comes in runs of 16 pages, and other CPUs may use the kernel while they are cleared.
+static bool fresh_run(struct mm *m, u64 a) {
+    void *pg[16]; int n = 1, got = 0; struct vma *v = find(m, a); u64 *p;
+#define FRESH(v) ((v) && (v)->start <= a && !(v)->dying && !(v)->node && !(v)->phys && (v)->prot & PROT_WRITE)
+    if (!FRESH(v) || !(p = pte_get(P2V(m->cr3), a, true)) || *p) return false;
+    if (a > v->start && a >> 12 & 511 && p[-1] & PTE_P && mem_free > mem_total / 8) { int most = MIN(MIN(512 - (a >> 12 & 511), (v->end - a) >> 12), 16); while (n < most && !p[n]) n++; }
+    while (got < n && (pg[got] = page_alloc(0))) got++;
+    if (!got) return false;
+    kernel_unlock(); for (int i = 0; i < got; i++) memset(pg[i], 0, PAGE); kernel_lock(!cur->cls);
+    v = find(m, a); p = FRESH(v) ? pte_get(P2V(m->cr3), a, true) : 0;  // everything may have changed meanwhile
+    for (int i = 0; i < got; i++) if (p && a + i * PAGE < v->end && !p[i]) { p[i] = V2P(pg[i]) | pte_flags(v, true); m->rss++; } else page_free(pg[i], 0);
+    return p != 0;
+}
 bool page_fault(struct regs *r, u64 addr) {
     if (!cur || !PROC || !PROC->mm || addr >= USER_TOP) return false;
-    if (r->cs & 3) { mem_balance(); mem_guard(); }                                  // only where nothing in the kernel is half done
+    PROC->mm->faults++;
+    if (r->cs & 3) { mem_balance(); mem_guard(); if ((r->err & 0x1b) == 2 && fresh_run(PROC->mm, ALIGN_DOWN(addr, PAGE))) return true; }      // only where nothing in the kernel is half done
     if (vm_fault(PROC->mm, addr, r->err & 2, r->err & 16)) return true;
     if (r->cs & 3) return false;
     kprintf("%s[%d]: bad address %lx in a system call, rip %lx\n", PROC->name, PROC->pid, addr, r->rip);

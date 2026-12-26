@@ -66,7 +66,7 @@ struct mm;
 enum { PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 16, MAP_ANON = 32, MAP_NOREPLACE = 0x100000, MAP_RO = 1 << 30 };           // MAP_RO: internal, a shared mapping of a file that may only be read
 struct vma { u64 start, end; u32 prot, flags; struct node *node; u64 off; u64 phys, attr; struct vma *next; bool dying; };
 void mm_lock(struct mm *); void mm_unlock(struct mm *);            // held while the layout changes; page faults do not need it
-struct mm { bool busy; struct waitq busyq; u64 rss; u64 cr3; struct vma *vmas, *hint; u64 brk0, brk; int refs, users; };
+struct mm { bool busy; struct waitq busyq; u64 rss, faults; u64 cr3; struct vma *vmas, *hint; u64 brk0, brk; int refs, users; };
 struct mm *mm_new(void); struct mm *mm_fork(struct mm *); void mm_put(struct mm *);
 s64 vm_map(struct mm *, u64 addr, u64 len, u32 prot, u32 flags, struct file *, struct node *, u64 off);
 int vm_unmap(struct mm *, u64 addr, u64 len); int vm_protect(struct mm *, u64, u64, u32 prot);
