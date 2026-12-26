@@ -18,18 +18,43 @@ struct gfile { struct gspace s; struct map *maps; struct bo *bo[4096]; struct sy
 static int users; static u32 resets, lastfault[4]; static u64 faultat; static struct evq doneq; static struct thread *watcher; static bool busy; static struct waitq busyq; static struct gfile *owner[16]; static u64 idlast[16], bytes;
 static void chip_lock(void) { while (busy) wait_on(&busyq, 0); busy = true; } static void chip_unlock(void) { busy = false; wake_one(&busyq); }
 bool gpu_busy(void) { return users; }
-void gpu_halt(void) { if (R && G.on) { gw(GC(0x1b6), 0x15000000); gw(GC(0x8d), 0x50000000); for (int i = 0; i < 100 && gr(GC(4)) >> 31; i++) udelay(1000); udelay(2000); G.on = false; } }      // also right before another kernel starts
-// --- jobs that are done. The chip does not interrupt yet: while it works, this thread looks every 0.1 ms; otherwise it sleeps.
-static void watch(void *a) { (void)a; __asm__ volatile("cli"); u64 last = 0, since = 0; for (;;) {      // without interrupts, as wait_on() asks: else a tick in the wrong moment lets it sleep for ever
-    if (!G.on || finished(G.sent)) { ev_wake(&doneq); since = 0; if (!G.on || finished(G.sent)) wait_on(0, 0); continue; }
-    if (G.seen != last || !since) { if (G.seen != last) ev_wake(&doneq); last = G.seen; since = now_ns(); } else if (now_ns() - since > 2000000000ull) {
-        chip_state("a job hangs"); u32 id = 0; u64 at = 0; if (chip_fault(&id, &at)) { lastfault[0] = id; faultat = at; if (id < 16 && owner[id]) owner[id]->lost = true; } chip_lock(); resets++; chip_start(); chip_unlock(); kprintf("gpu: reset %u, %s\n", resets, G.on ? "goes on" : "FAILED"); ev_wake(&doneq); since = 0; continue; }
-    wait_on(0, now_ns() + 100000); } }
+// --- the chip reports finished jobs by an interrupt. The list of its reports lies in its own memory, so it never writes into ours, not even after a handover. Nobody reads the list: the number behind the
+// last job says it all. After Linux's vega10_ih.c and nbio_v7_0.c.
+#define IH(r) (0x10a0 + (r))
+enum { V_IH = 70 * MB };
+static bool tells, armed, save_power = true; static u32 rings, burst; static u64 burst0;      // tells: the interrupt works; armed: the watcher looks after running jobs
+static void irq_off(void) { gmask(IH(0x80), 0x20001, 0); gmask(GC(0x106a), 0x4000000, 0); tells = false; }
+static void rang(void *a) { (void)a; u32 w = gr(IH(0x84)); if (w == ~0u) return; if (w & 1) { gmask(IH(0x80), 1u << 31, 1u << 31); gmask(IH(0x80), 1u << 31, 0); } gw(IH(0x83), w & 0xfffc); rings++;
+    u64 t = now_ns(); if (t - burst0 > 100000000) { burst0 = t; burst = 0; } if (++burst > 20000) { irq_off(); kprintf("gpu: too many interrupts, does without them\n"); } ev_wake(&doneq); }
+static void irq_on(void) {
+    static int have; if (!have) have = pci_irq(dev, rang, 0, false) ? 1 : 2; if (have == 2) return; u64 a = G.mc + V_IH; gmask(0xe11, 9, 8); gw(IH(0x81), a >> 8); gw(IH(0x82), a >> 40 & 255); gmask(IH(0x80), 0xff7f01bf, 0xc031009c); gmask(IH(0x80), 1u << 31, 0);
+    gw(IH(0x84), 0); gw(IH(0x83), 0); gw(IH(0x87), 0); gmask(IH(0x80), 0x20001, 0x20001); gmask(GC(0x106a), 0x43c0000, 0x43c0000); }
+// --- saving power: parts of the graphics unit that have nothing to do get no clock. How fast the clocks run and the voltage stay with the power processor, which we leave alone. After gfx_v9_0.c.
+static bool gate(bool on) {
+    if (!(gr(GC1(0x4c00)) & 1)) return false; gw(GC1(0x4c05), 3); int i = 0; while (gr(GC1(0x4c05)) & 1 && ++i < 200) udelay(10); if (i == 200) return false;
+    if (on) { gmask(GC1(0x4c48), 0x67, 2); gmask(GC(0x1079), 1, 1); gmask(GC1(0x4c48), 0x98, 0); gw(GC1(0x4cc5), 0x363f); gw(GC(0x1c2), 0x900100); gw(GC1(0x4c49), 0x363f); }
+    else { gmask(GC1(0x4c49), 3, 0); gmask(GC1(0x4cc5), 3, 0); gmask(GC1(0x4c48), 0x67, 0x67); gmask(GC(0x1079), 1, 0); }
+    gw(GC1(0x4c05), 1); return true; }
+static bool chip_up(void) {                                           // start it, then try both with a job that does nothing
+    gate(false); irq_off(); if (!chip_start()) return false; irq_on(); bool saves = save_power && gate(true); u32 n = rings; u64 j = finish(false); int i = 0; while (i < 1000 && !(finished(j) && (rings != n || i >= 20))) { g_ms(1); i++; } if (i == 1000) { chip_state("does not go on after its start"); if (!saves) { chip_stop(); return false; } save_power = false; return chip_up(); }
+    tells = rings != n; kprintf("gpu: started, %s, %s\n", tells ? "reports finished jobs" : "does not report, so we look", saves ? "saves power" : "does not save power"); return true; }
+void gpu_halt(void) { if (R && G.on) { irq_off(); gw(GC(0x1b6), 0x15000000); gw(GC(0x8d), 0x50000000); for (int i = 0; i < 100 && gr(GC(4)) >> 31; i++) udelay(1000); udelay(2000); G.on = false; } }      // also right before another kernel starts: gpu_leave()
+void gpu_leave(void) { if (R && G.mc) gate(false); gpu_halt(); }
+// --- jobs that are done. The interrupt wakes whoever waits. This thread looks after hanging jobs ten times a second while the chip works; it also notices when interrupts stay away, and then it looks
+// every 0.1 ms itself. Otherwise it sleeps.
+static u64 tick(void) { return now_ns() + (tells ? 10000000 : 1000000); }      // nobody trusts the interrupt alone
+static void kick(void) { if (!armed) thread_wake(watcher); }
+static void watch(void *a) { (void)a; __asm__ volatile("cli"); u64 last = 0, since = 0; u32 heard = 0, missed = 0; for (;;) {      // without interrupts, as wait_on() asks: else a tick in the wrong moment lets it sleep for ever
+    bool idle = !G.on || finished(G.sent), news = G.seen != last; last = G.seen; if (news) { ev_wake(&doneq); if (rings != heard) missed = 0; else if (tells && ++missed == 3) { irq_off(); kprintf("gpu: its interrupts stay away, does without them\n"); } heard = rings; }
+    if (idle) { ev_wake(&doneq); since = 0; armed = false; if (!G.on || finished(G.sent)) wait_on(0, 0); armed = true; continue; }
+    if (news || !since) since = now_ns(); else if (now_ns() - since > 2000000000ull) {
+        chip_state("a job hangs"); u32 id = 0; u64 at = 0; if (chip_fault(&id, &at)) { lastfault[0] = id; faultat = at; if (id < 16 && owner[id]) owner[id]->lost = true; } chip_lock(); resets++; save_power = false; chip_up(); chip_unlock(); kprintf("gpu: reset %u, %s\n", resets, G.on ? "goes on" : "FAILED"); ev_wake(&doneq); since = 0; continue; }      // to be on the safe side it saves no power until the next start of the system
+    wait_on(0, now_ns() + (tells ? 100000000 : 100000)); } }
 static bool job_done(u64 n) { return !G.on || finished(n); }
 static s64 job_wait(u64 n, u64 until) {                              // until: 0 for ever, 1 only look; 0 when done, -ETIME
-    for (int i = 0; i < 200 && !job_done(n) && until != 1; i++) __asm__ volatile("pause"); while (!job_done(n)) { if (until == 1 || (until && now_ns() >= until)) return -62; if (sig_pending()) return -ERESTART; thread_wake(watcher); wait_on(&doneq.w, until ? MIN(until, now_ns() + 1000000) : now_ns() + 1000000); } return 0; }
+    for (int i = 0; i < 200 && !job_done(n) && until != 1; i++) __asm__ volatile("pause"); while (!job_done(n)) { if (until == 1 || (until && now_ns() >= until)) return -62; if (sig_pending()) return -ERESTART; kick(); u64 t = tick(); wait_on(&doneq.w, until ? MIN(until, t) : t); } return 0; }
 static void job_settle(u64 n) { u64 t = now_ns(); while (!job_done(n) && now_ns() - t < 5000000000ull) wait_on(&doneq.w, now_ns() + 500000); }       // cannot be interrupted: before memory is given back
-static bool chip_ready(void) { if (G.on) return true; chip_lock(); bool ok = G.on || chip_start(); chip_unlock(); if (ok) kprintf("gpu: started\n"); return ok; }
+static bool chip_ready(void) { if (G.on) return true; chip_lock(); bool ok = G.on || chip_up(); chip_unlock(); return ok; }
 // --- buffers
 static void bo_evict(struct node *n) { struct bo *b = n->priv; job_settle(b->used); if (b->slots) { for (int i = 0; i < b->slots; i++) { gv[V_TABLE / 4 + (b->slot + i) * 2] = 0; gv[V_TABLE / 4 + (b->slot + i) * 2 + 1] = 0; } gv_done(); if (G.on) forget(GC(0x840), 1); } bytes -= b->size; kfree(b); }
 static const struct nops bo_nops = {.evict = bo_evict};
@@ -58,14 +83,14 @@ static s64 io_va(struct gfile *g, u64 *a) {
 static void sync_put(struct sync *s) { if (s && !--s->refs) kfree(s); }
 static struct sync *sync_get(struct gfile *g, u32 h) { return h && h < NELEM(g->sync) ? g->sync[h] : 0; }
 static int sync_handle(struct gfile *g, struct sync *s) { for (u32 i = 1; i < NELEM(g->sync); i++) if (!g->sync[i]) { g->sync[i] = s; return i; } return -ENOMEM; }
-static int sf_poll(struct file *f, struct pollent *e) { struct sync *s = f->priv; ev_add(&doneq, e); if (!s->set) return 0; if (!job_done(s->job)) { thread_wake(watcher); return 0; } return POLLIN; } static void sf_release(struct file *f) { sync_put(f->priv); }
+static int sf_poll(struct file *f, struct pollent *e) { struct sync *s = f->priv; ev_add(&doneq, e); if (!s->set) return 0; if (!job_done(s->job)) { kick(); return 0; } return POLLIN; } static void sf_release(struct file *f) { sync_put(f->priv); }
 static s64 sf_ioctl(struct file *f, u32 c, u64 a) { struct sync *s = f->priv; u32 *q = (void *)a;      // sync files: join two, or tell about one
     if (c == 0xc0303e03) { if (!user_ok(q, 48, true)) return -EFAULT; struct file *o = fd_get(q[8]); if (!o || o->ops != f->ops) return -EBADF; struct sync *t = o->priv, *n = kzalloc(sizeof *n); *n = (struct sync){1, MAX(s->job, t->job), true}; int fd = fd_install(file_new(f->ops, n, O_RDWR), true, 0); if (fd < 0) return fd; q[9] = fd; return 0; }
     if (c == 0xc0383e04) { if (!user_ok(q, 56, true)) return -EFAULT; q[8] = job_done(s->job); q[10] = q[10] ? 1 : 0; u64 p; memcpy(&p, q + 12, 8); if (q[10] && p) { if (!user_ok((void *)p, 80, true)) return -EFAULT; memset((void *)p, 0, 80); ((u32 *)p)[16] = q[8]; ((u64 *)p)[9] = now_ns(); } q[10] = 1; return 0; } return -ENOTTY; }
 static const struct fops sf_ops = {.poll = sf_poll, .release = sf_release, .ioctl = sf_ioctl}, so_ops = {.release = sf_release};      // a sync file holds one job, the other kind the whole object
 static int sync_file(u64 job) { struct sync *s = kzalloc(sizeof *s); *s = (struct sync){1, job, true}; return fd_install(file_new(&sf_ops, s, O_RDWR), true, 0); }
 static s64 sync_wait(struct gfile *g, const u32 *h, u32 n, s64 until, u32 fl, u32 *first) {
-    if (n > 256 || !user_ok(h, n * 4, false)) return -EFAULT; u64 end = until <= 0 ? 1 : (u64)until; for (;;) { u32 ok = 0; for (u32 i = 0; i < n; i++) { struct sync *s = sync_get(g, h[i]); if (!s) return -ENOENT; if (!s->set && !(fl & 2)) return -EINVAL; if (s->set && ((fl & 4) || job_done(s->job))) { if (!ok) *first = i; ok++; } } if (fl & 1 ? ok == n : ok) return 0; if (end == 1 || now_ns() >= end) return -62; if (sig_pending()) return -ERESTART; thread_wake(watcher); wait_on(&doneq.w, MIN(end, now_ns() + 500000)); } }
+    if (n > 256 || !user_ok(h, n * 4, false)) return -EFAULT; u64 end = until <= 0 ? 1 : (u64)until; for (;;) { u32 ok = 0; for (u32 i = 0; i < n; i++) { struct sync *s = sync_get(g, h[i]); if (!s) return -ENOENT; if (!s->set && !(fl & 2)) return -EINVAL; if (s->set && ((fl & 4) || job_done(s->job))) { if (!ok) *first = i; ok++; } } if (fl & 1 ? ok == n : ok) return 0; if (end == 1 || now_ns() >= end) return -62; if (sig_pending()) return -ERESTART; kick(); u64 t = tick(); wait_on(&doneq.w, MIN(end, t)); } }
 // --- jobs
 static s64 io_cs(struct gfile *g, u64 *a) {
     struct { u32 ctx, list, n, fl; u64 chunks; } *q = (void *)a; if (q->ctx >= NELEM(g->ctx) || !g->ctx[q->ctx].on || !q->n || q->n > 64) return -EINVAL; if (!user_ok((void *)q->chunks, q->n * 8, false)) return -EFAULT; if (g->lost) return -125; if (!g->s.root) return -EINVAL;
@@ -76,7 +101,7 @@ static s64 io_cs(struct gfile *g, u64 *a) {
         else if (c.id == 5) { for (u32 k = 0; k < c.dw; k++) { if (no == NELEM(out) || !sync_get(g, d[k])) return -EINVAL; out[no++] = d[k]; } } else if (c.id != 3 && c.id != 6 && c.id != 7) return -EINVAL; }
     if (!chip_ready()) return -EIO; if (nb && !bo_window(nb)) return -ENOMEM; while (room() < 512) { s64 e = job_wait(G.sent, now_ns() + 3000000000ull); if (e == -ERESTART) return e; if (e) return -EBUSY; } chip_lock(); if (!G.on) { chip_unlock(); return -125; }
     if (!g->s.id || owner[g->s.id] != g) { int best = 0; for (int i = 1; i < 16; i++) if (!owner[i]) { best = i; break; } else if (!best || idlast[i] < idlast[best]) best = i; job_settle(idlast[best]); if (owner[best]) owner[best]->s.id = 0; owner[best] = g; g->s.id = best; }       // the chip knows 15 address spaces at a time
-    gv_done(); u64 w = nb ? WINDOW + (u64)nb->slot * 4096 + note : 0; struct ctx *c = &g->ctx[q->ctx]; u64 job = run(&g->s, ib, ni, pre, w); idlast[g->s.id] = g->last = c->last = job; for (struct map *m = g->maps; m; m = m->next) m->b->used = job; if (nb) nb->used = job; for (int i = 0; i < no; i++) { struct sync *s = sync_get(g, out[i]); if (s) { s->job = job; s->set = true; } } chip_unlock(); thread_wake(watcher); a[0] = job; return 0; }
+    gv_done(); u64 w = nb ? WINDOW + (u64)nb->slot * 4096 + note : 0; struct ctx *c = &g->ctx[q->ctx]; u64 job = run(&g->s, ib, ni, pre, w); idlast[g->s.id] = g->last = c->last = job; for (struct map *m = g->maps; m; m = m->next) m->b->used = job; if (nb) nb->used = job; for (int i = 0; i < no; i++) { struct sync *s = sync_get(g, out[i]); if (s) { s->job = job; s->set = true; } } chip_unlock(); kick(); a[0] = job; return 0; }
 static s64 io_ctx(struct gfile *g, u32 *a) { u32 op = a[0], id = a[2]; if (op == 1) { for (u32 i = 1; i < NELEM(g->ctx); i++) if (!g->ctx[i].on) { g->ctx[i] = (struct ctx){true, resets, 0, 0}; memset(a, 0, 16); a[0] = i; return 0; } return -ENOMEM; } if (id >= NELEM(g->ctx) || !g->ctx[id].on) return -EINVAL; struct ctx *c = &g->ctx[id];
     if (op == 2) { c->on = false; return 0; } memset(a, 0, 16); if (op == 3) { a[3] = c->resets == resets ? 0 : g->lost ? 1 : 2; return 0; } if (op == 4) { a[0] = c->resets == resets ? 0 : g->lost ? 5 : 1; return 0; } return op == 5 || op == 6 ? 0 : -EINVAL; }
 // --- what Mesa asks about the chip. The figures are those of AMD's renoir_gpu_info.bin and of the chip's registers.
@@ -117,12 +142,12 @@ static s64 io(struct gfile *g, u32 nr, u64 *a, u32 size) {
     case 0x47: { struct bo *b = bo_get(g, w[0]); if (!b) return -ENOENT; s64 e = job_wait(b->used, when(a[1])); if (e && e != -62) return e; w[0] = e ? 1 : 0; w[1] = b->domains; return 0; } case 0x48: return io_va(g, a);
     case 0x49: { s64 e = job_wait(a[0], when(a[1])); if (e && e != -62) return e; a[0] = e ? 1 : 0; return 0; }
     case 0x50: { struct bo *b = bo_get(g, w[0]); if (!b) return -ENOENT; if (w[1] == 1) { b->domains = a[1]; return 0; } if (w[1]) return -EINVAL; u64 r[4] = {b->size, 4096, b->domains, b->flags}; if (!user_ok((void *)a[1], 32, true)) return -EFAULT; memcpy((void *)a[1], r, 32); return 0; }
-    case 0x52: { u32 n = w[2], all = w[3]; struct { u32 c[4]; u64 job; } *f = (void *)a[0]; if (!n || n > 256 || !user_ok(f, n * 24, false)) return -EFAULT; u64 end = when(a[2]); for (;;) { u32 ok = 0, first = 0; for (u32 i = 0; i < n; i++) if (job_done(f[i].job)) { if (!ok) first = i; ok++; } if (all ? ok == n : ok) { w[0] = 1; w[1] = first; return 0; } if (end == 1 || (end && now_ns() >= end)) { w[0] = 0; return 0; } if (sig_pending()) return -ERESTART; thread_wake(watcher); wait_on(&doneq.w, now_ns() + 500000); } }
+    case 0x52: { u32 n = w[2], all = w[3]; struct { u32 c[4]; u64 job; } *f = (void *)a[0]; if (!n || n > 256 || !user_ok(f, n * 24, false)) return -EFAULT; u64 end = when(a[2]); for (;;) { u32 ok = 0, first = 0; for (u32 i = 0; i < n; i++) if (job_done(f[i].job)) { if (!ok) first = i; ok++; } if (all ? ok == n : ok) { w[0] = 1; w[1] = first; return 0; } if (end == 1 || (end && now_ns() >= end)) { w[0] = 0; return 0; } if (sig_pending()) return -ERESTART; kick(); u64 t = tick(); wait_on(&doneq.w, end ? MIN(end, t) : t); } }
     case 0x53: return 0; case 0x54: { u64 job = a[2]; u32 what = w[6]; if (what == 2) { int fd = sync_file(job); if (fd < 0) return fd; w[0] = fd; return 0; } struct sync *s = kzalloc(sizeof *s); *s = (struct sync){1, job, true}; if (what == 1) { int fd = fd_install(file_new(&so_ops, s, O_RDWR), true, 0); if (fd < 0) return fd; w[0] = fd; return 0; } int h = sync_handle(g, s); if (h < 0) { kfree(s); return h; } w[0] = h; return 0; } case 0x55: return 0; }
     return -EINVAL; }
 static s64 gd_ioctl(struct file *f, u32 cmd, u64 arg) { if ((cmd >> 8 & 255) != 'd') return -ENOTTY; u32 n = cmd >> 16 & 0x3fff; u64 a[40] = {0}; if (n > sizeof a) return -EINVAL; if (n && !user_ok((void *)arg, n, cmd >> 31)) return -EFAULT; memcpy(a, (void *)arg, n); s64 r = io(f->priv, cmd & 255, a, n); if (cmd >> 31 && user_ok((void *)arg, n, true) && r != -ERESTART) memcpy((void *)arg, a, n); return r; }
 static int gd_open(struct file *f) { extern bool lab_busy(void); if (lab_busy()) return -EBUSY; struct gfile *g = kzalloc(sizeof *g); if (!g) return -ENOMEM; f->priv = g; users++; return 0; }
-static void gd_release(struct file *f) { struct gfile *g = f->priv; job_settle(g->last); while (g->maps) unmap(g, &g->maps); if (g->s.id && owner[g->s.id] == g) { owner[g->s.id] = 0; views_changed(g); } space_free(&g->s); for (u32 i = 0; i < NELEM(g->bo); i++) if (g->bo[i]) node_put(g->bo[i]->n); for (u32 i = 0; i < NELEM(g->sync); i++) sync_put(g->sync[i]); kfree(g); if (!--users) { chip_lock(); gpu_halt(); chip_unlock(); } }
+static void gd_release(struct file *f) { struct gfile *g = f->priv; job_settle(g->last); while (g->maps) unmap(g, &g->maps); if (g->s.id && owner[g->s.id] == g) { owner[g->s.id] = 0; views_changed(g); } space_free(&g->s); for (u32 i = 0; i < NELEM(g->bo); i++) if (g->bo[i]) node_put(g->bo[i]->n); for (u32 i = 0; i < NELEM(g->sync); i++) sync_put(g->sync[i]); kfree(g); if (!--users) { chip_lock(); if (G.on) kprintf("gpu: rests, %lu jobs and %u interrupts so far\n", G.sent, rings); gpu_halt(); chip_unlock(); } }
 static struct node *gd_backing(struct file *f, u64 *off, u64 len) { struct gfile *g = f->priv; struct bo *b = bo_get(g, *off >> 34); *off &= (1ull << 34) - 1; return b && *off + len <= b->size ? b->n : 0; }
 static const struct fops gd_ops = {.open = gd_open, .release = gd_release, .ioctl = gd_ioctl, .backing = gd_backing};
 // libdrm recognises a device by a few files that Linux shows under /sys.
