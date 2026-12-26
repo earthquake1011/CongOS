@@ -33,9 +33,10 @@ static void draw_obj(surf *s, struct obj *o) {
     case OVAL: { float cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2, u = 1, v = 0; struct pt q = {cx + (b.x - a.x) / 2, cy}; for (int i = 0; i < 120; i++) { float t = u * .99862953f - v * .05233596f; v = u * .05233596f + v * .99862953f; u = t; struct pt z = {cx + (b.x - a.x) / 2 * u, cy + (b.y - a.y) / 2 * v}; seg(c, q, z, r); q = z; } break; }      // 120 steps of 3 degrees
     case TEXT: { surf t = surf_clip(*s, c); int z = letter(o), y = a.y + font_ascent(f_bold, z), h = font_height(f_bold, z); bool live = typing && o == &objs[no - 1]; for (char *l = o->s;;) { char *e = strchr(l, '\n'); int n = e ? e - l : (int)strlen(l), x = text_n(&t, f_bold, z, a.x, y, o->col, l, n); if (!e) { if (live) fill(&t, (rect){x + 1, y - font_ascent(f_bold, z), 2, h}, o->col); break; } l = e + 1; y += h; } return; }
     case NUMBER: { int k = 11 + o->size; char n[12]; snprintf(n, 12, "%d", o->num); u32 q = o->col, light = (q >> 16 & 255) * 3 + (q >> 8 & 255) * 6 + (q & 255); round_rect(s, (rect){a.x - k, a.y - k, 2 * k, 2 * k}, k, q); int z = k * 5 / 4; text(s, f_bold, z, a.x - text_w(f_bold, z, n, -1) / 2.f, a.y + z * .36f, light > 1500 ? 0xff101216 : 0xffffffff, n); return; }
-    case HIDE: { rect q = rect_and(span(o), (rect){0, 0, W, H}); int z = 14 + o->size; for (int y = q.y; y < q.y + q.h; y += z) for (int x = q.x; x < q.x + q.w; x += z) { rect k = rect_and((rect){x, y, z, z}, q); if (!rect_and(k, s->clip).w) continue; rect a = rect_and((rect){x, y, z, z}, (rect){0, 0, W, H}); u32 R = 0, G = 0, B = 0, n = a.w * a.h;      // always a whole tile: a thin one at the edge would still show what is there
+    case HIDE: { rect q = rect_and(span(o), (rect){0, 0, W, H}); int z = 14 + o->size; for (int y = q.y; y < q.y + q.h; y += z) for (int x = q.x; x < q.x + q.w; x += z) { rect k = rect_and((rect){x, y, z, z}, q); if (rect_and(k, s->clip).w) {
+        rect a = rect_and((rect){x, y, z, z}, (rect){0, 0, W, H}); u32 R = 0, G = 0, B = 0, n = a.w * a.h;      // always a whole tile: a thin one at the edge would still show what is there
         for (int j = 0; j < a.h; j++) for (int i = 0; i < a.w; i++) { u32 p = pic.px[(s64)(y + j) * pic.stride + x + i]; R += p >> 16 & 255; G += p >> 8 & 255; B += p & 255; }
-        fill(s, k, 0xff000000 | R / n << 16 | G / n << 8 | B / n); } return; }
+        fill(s, k, 0xff000000 | R / n << 16 | G / n << 8 | B / n); } } return; }
     } ink_in(s, c, o->col, alpha);
 }
 static void render(rect d) { d = rect_and(d, (rect){0, 0, W, H}); if (!d.w) return; surf c = surf_clip(ink, d); blit(&c, d.x, d.y, &pic, d); for (int i = 0; i < no; i++) draw_obj(&c, &objs[i]); touch(d); }
@@ -67,7 +68,7 @@ static void sign(surf *g, int id, rect r, u32 c) {                   // the smal
 static void handles(rect o[8]) { for (int i = 0, k = 0; i < 9; i++) if (i != 4) o[k++] = (rect){sel.x + sel.w * (i % 3) / 2 - 4, sel.y + sel.h * (i / 3) / 2 - 4, 9, 9}; }
 static void paint(rect d) {
     surf g = surf_clip(win.s, d); blit(&g, d.x, d.y, &dim, d);
-    if (!sel.w) { const char *t = "Drag to choose an area.  Enter takes the whole screen, Esc leaves."; label(&g, (W - text_w(f_sans, 13, t, -1)) / 2 - 9, H / 2 - 13, t); return; }
+    if (!sel.w) { const char *t = T("Drag to choose an area.  Enter takes the whole screen, Esc leaves."); label(&g, (W - text_w(f_sans, 13, t, -1)) / 2 - 9, H / 2 - 13, t); return; }
     rect in = rect_and(sel, d); if (in.w) blit(&g, in.x, in.y, &ink, in); round_frame(&g, grown(sel, 1), 0, C_ACC);
     char t[60]; snprintf(t, 60, "%d x %d", sel.w, sel.h); label(&g, MAX(sel.x, 0), sel.y < 34 ? sel.y + 6 : sel.y - 32, t); if (!ready) return;
     rect h[8]; handles(h); for (int i = 0; i < 8; i++) { round_rect(&g, h[i], 4, 0xffffffff); round_rect(&g, grown(h[i], -2), 2, C_ACC); }
@@ -75,16 +76,16 @@ static void paint(rect d) {
     for (int i = 0; i < NELEM(bar); i++) { rect r = item_r(i); int id = bar[i].id; if (id < 0) { fill(&g, (rect){r.x + 6, r.y + 6, 1, 24}, 0x30ffffff); continue; } bool off = (id == UNDO && !no) || (id == REDO && no == all);
         if (id >= COLOR && id < UNDO) { u32 k = colors[id - COLOR]; if (k == col) round_rect(&g, (rect){r.x + 1, r.y + 6, 24, 24}, 12, 0xffffffff); round_rect(&g, (rect){r.x + 3, r.y + 8, 20, 20}, 10, 0xff1f242d); round_rect(&g, (rect){r.x + 5, r.y + 10, 16, 16}, 8, k); round_frame(&g, (rect){r.x + 5, r.y + 10, 16, 16}, 8, 0x50ffffff); continue; }
         if (id == tool || (i == hot && !off)) round_rect(&g, grown(r, -1), 7, id == tool ? C_ACC : 0x28ffffff); sign(&g, id, r, off ? 0xff566072 : id == tool ? 0xffffffff : C_TEXT); }
-    const char *n = 0; if (sizeat) { snprintf(t, 60, "Thickness %d", size); n = t; } else if (hot >= 0) n = bar[hot].id >= COLOR && bar[hot].id < UNDO ? 0 : bar[hot].name;
+    const char *n = 0; if (sizeat) { snprintf(t, 60, T("Thickness %d"), size); n = t; } else if (hot >= 0) n = bar[hot].id >= COLOR && bar[hot].id < UNDO ? 0 : T(bar[hot].name);
     if (n) { rect r = item_r(hot >= 0 ? hot : 0); int w = text_w(f_sans, 13, n, -1) + 18; label(&g, CLAMP(r.x + r.w / 2 - w / 2, 4, W - w - 4), b.y + b.h + 32 < H ? b.y + b.h + 5 : b.y - 31, n); }
 }
 // --- the result
 static void finish(bool save) {
     surf r = surf_wrap(ink.px + (s64)sel.y * ink.stride + sel.x, sel.w, sel.h, ink.stride); u64 n; close(win.fd); u8 *p = png_make(&r, &n);      // the desktop is free again before the picture is packed
-    if (!save) { clip_png_set(p, n); exit(0); }
+    if (!save) { clip_png_set(p, n); notify(T("Screenshot copied"), T("Ctrl+V to paste, Ctrl+Shift+V in a terminal"), "shot"); exit(0); }
     u64 now = wall_s() + tz(), dn = now / 86400 + 719468; u32 e = dn / 146097, y = dn - e * 146097, yy = (y - y / 1460 + y / 36524 - y / 146096) / 365, doy = y - (365 * yy + yy / 4 - yy / 100), mp = (5 * doy + 2) / 153, dd = doy - (153 * mp + 2) / 5 + 1, mm = mp < 10 ? mp + 3 : mp - 9;
     char f[120], q[130]; mkdir("/root/Desktop", 0755); snprintf(f, 120, "/root/Desktop/Screenshot %u-%02u-%02u %02lu.%02lu.%02lu.png", yy + e * 400 + (mm <= 2), mm, dd, now / 3600 % 24, now / 60 % 60, now % 60); snprintf(q, 130, "/root/Desktop/.shot.%d", getpid());
-    int o = open(q, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o < 0) exit(1); u64 at = 0; while (at < n) { s64 k = write(o, p + at, n - at); if (k <= 0) break; at += k; } close(o); if (at < n) { unlink(q); clip_png_set(p, n); exit(1); } rename(q, f); exit(0);
+    int o = open(q, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (o < 0) exit(1); u64 at = 0; while (at < n) { s64 k = write(o, p + at, n - at); if (k <= 0) break; at += k; } close(o); if (at < n) { unlink(q); clip_png_set(p, n); exit(1); } rename(q, f); notify(T("Screenshot saved"), strrchr(f, '/') + 1, "shot"); exit(0);
 }
 static void done_typing(void) { if (!typing) return; typing = false; win_plain(true); struct obj *o = &objs[no - 1]; rect b = o->box; if (!*o->s) { all = --no; free(o->p); } render(b); }
 static void act(int id) {
@@ -124,6 +125,6 @@ int main(int n, char **v) {
     if (n < 4) { int f = desk_connect(); if (f < 0) { dprintf(2, "shot: no desktop\n"); return 1; } msg m = {.type = M_SHOT}; return desk_send(f, &m, -1) < 0; }      // the desktop takes the picture and starts this again
     W = strtol(v[2], 0, 10); H = strtol(v[3], 0, 10); int f = open(v[1], O_RDONLY, 0); struct stat s; if (f < 0 || W < 1 || H < 1 || fstat(f, &s) < 0 || (u64)s.size < (u64)W * H * 4) return 1; u32 *p = mmap(0, (u64)W * H * 4, 1, 1, f, 0); close(f); unlink(v[1]); if ((s64)p < 0 && (s64)p > -4096) return 1;
     pic = surf_wrap(p, W, H, W); ink = surf_new(W, H); dim = surf_new(W, H); mask = calloc(W, H); u64 k = (u64)W * H; for (u64 i = 0; i < k; i++) { u32 q = p[i]; ink.px[i] = q | 0xff000000; dim.px[i] = 0xff000000 | (q >> 1 & 0x7f7f7f); }
-    win.icon = "shot"; win.flags = 5; if (!win_open("Screenshot", W, H)) return 1; win_plain(true); win.mouse = mouse; win.key = key; mx = W / 2; my = H / 2; touch((rect){0, 0, W, H});
+    win.icon = "shot"; win.flags = 5; if (!win_open("Screenshot", W, H)) return 1; look_dark(); win_plain(true); win.mouse = mouse; win.key = key; mx = W / 2; my = H / 2; touch((rect){0, 0, W, H});
     for (;;) { if (sizeat && now_ns() > sizeat) { sizeat = 0; if (ready) touch(ui()); } if (dirt.w) { paint(dirt); win_damage(dirt); dirt = (rect){0, 0, 0, 0}; } win_flush(); pointer(); struct pollfd q = {win.fd, POLLIN, 0}; poll(&q, 1, sizeat ? 200 : -1); if (!win_dispatch()) return 0; }
 }

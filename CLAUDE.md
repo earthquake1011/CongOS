@@ -5,7 +5,7 @@ An operating system written from scratch: kernel, desktop, network stack, TLS, s
 ## What the owner wants
 - Self-written, small, fast, no junk. No new dependencies in the system itself.
 - **No program may ever make the desktop lag**, whatever it does with CPU or memory. Long kernel work calls `breathe()`; everything a program can grow has a limit.
-- Beautiful and Windows-like. English user interface, short and plain. No "Home" folder: drive A: is the system, D: and E: hold the user's files.
+- Beautiful and Windows-like. User interface short and plain, in English and Vietnamese: every text goes through `T()` and has its line in `user/lib/vi.h`. Colors come from the looks in `user/lib/look.c`, never fixed ones. No "Home" folder: drive A: is the system, D: and E: hold the user's files.
 - Say plainly what was tested and what was not. Test what a change touches; run everything only before publishing.
 
 ## Where things are

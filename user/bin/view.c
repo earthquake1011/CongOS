@@ -3,7 +3,7 @@
 static surf img; static bool ok; static float zoom; static int ox, oy, dx, dy; static bool dr; static char path[1024]; enum { FIT = 1, FULL, WALL };
 static float fit(void) { return MIN(MIN((float)win.s.w / img.w, (float)win.s.h / img.h), 1); }
 static void draw(void) {
-    surf *s = &win.s; fill(s, (rect){0, 0, s->w, s->h}, 0xff101216); if (!ok) { text(s, f_sans, 15, 30, 50, 0xffe6e9ef, "Cannot open this image."); return; }
+    surf *s = &win.s; fill(s, (rect){0, 0, s->w, s->h}, 0xff101216); if (!ok) { text(s, f_sans, 15, 30, 50, 0xffe6e9ef, T("Cannot open this image.")); return; }
     float z = zoom ? zoom : fit(); int w = MAX(img.w * z, 1), h = MAX(img.h * z, 1), x0 = (s->w - w) / 2 + ox, y0 = (s->h - h) / 2 + oy, n = z < .75f ? (int)(1 / z + .5f) : 1;
     for (int y = MAX(y0, 0); y < MIN(y0 + h, s->h); y++) for (int x = MAX(x0, 0); x < MIN(x0 + w, s->w); x++) {
         int sx = MIN((x - x0) / z, img.w - 1), sy = MIN((y - y0) / z, img.h - 1); u32 p;
@@ -11,7 +11,7 @@ static void draw(void) {
         u32 a = p >> 24; if (a < 255) { u32 q = ((x ^ y) & 8) ? 0x50 : 0x38, o = 0xff; for (int k = 16; k >= 0; k -= 8) o = o << 8 | (((p >> k & 255) * a + q * (255 - a)) / 255); p = o; } s->px[(s64)y * s->stride + x] = p; }
     menu_paint(); ask_paint();
 }
-static void act(int id) { if (id == FIT) { zoom = 0; ox = oy = 0; } if (id == FULL) zoom = 1; if (id == WALL && !wallpaper_set(path)) ask_show("Wallpaper", "This picture cannot be used.", 0, false); win_redraw(); }
+static void act(int id) { if (id == FIT) { zoom = 0; ox = oy = 0; } if (id == FULL) zoom = 1; if (id == WALL && !wallpaper_set(path)) ask_show(T("Wallpaper"), T("This picture cannot be used"), 0, false); win_redraw(); }
 static void mouse(int x, int y, int b, int chg, int wh) {
     if (ask_mouse(x, y, b, chg) >= 0) return; int q = menu_mouse(x, y, b, chg); if (q >= 0) { if (q) act(q); return; } if (!ok) return;
     if (wh) { if (!zoom) zoom = fit(); zoom = CLAMP(wh > 0 ? zoom * 1.2f : zoom / 1.2f, .02f, 16); win_redraw(); }

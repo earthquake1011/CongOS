@@ -1,14 +1,15 @@
 #pragma once
 #include "gfx.h"
+#include "look.h"
 // Window protocol: fixed-size messages over /run/desk; pixels live in a memfd shared with the desktop.
-enum { M_WIN = 1, M_DAMAGE, M_TITLE, M_WALLPAPER, M_POWER, M_PLAIN, M_RAISE, M_FULL, M_KEY = 10, M_MOUSE, M_RESIZE, M_CLOSE, M_FOCUS, M_DROP, M_MOVE, M_MIN, M_MAX, M_SHOT, M_SHAPE };      // M_WIN: a, b size, d: 1 draws its own title, 2 starts maximized, 4 covers the screen, e: smallest size. The picture is shown when the first M_DAMAGE follows. M_MOVE: the title was pulled, or the edges in a. M_SHOT: take a screenshot. M_SHAPE: the pointer over this window: 0 arrow, 1 to 10 edges, 15 move, 16 cross
+enum { M_WIN = 1, M_DAMAGE, M_TITLE, M_WALLPAPER, M_POWER, M_PLAIN, M_RAISE, M_FULL, M_KEY = 10, M_MOUSE, M_RESIZE, M_CLOSE, M_FOCUS, M_DROP, M_MOVE, M_MIN, M_MAX, M_SHOT, M_SHAPE, M_LOOK, M_NOTE };      // M_WIN: a, b size, d: 1 draws its own title, 2 starts maximized, 4 covers the screen, e: smallest size. The picture is shown when the first M_DAMAGE follows. M_MOVE: the title was pulled, or the edges in a. M_SHOT: take a screenshot. M_SHAPE: the pointer over this window: 0 arrow, 1 to 10 edges, 15 move, 16 cross. M_LOOK: the look or the language changed. M_NOTE: s holds a title, 64 bytes on a text, 200 bytes on an icon
 #define PANEL_H 48                                                  // the taskbar
 typedef struct { u32 type; s32 a, b, c, d, e; char s[232]; } msg;           // M_MOUSE: s[0] = modifier keys, d = wheel, more than 0 is up
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
 enum { K_ESC = 1, K_BS = 14, K_TAB = 15, K_ENTER = 28, K_SPACE = 57, K_F1 = 59, K_F4 = 62, K_F5 = 63, K_KPENTER = 96, K_HOME = 102, K_UP, K_PGUP, K_LEFT, K_RIGHT, K_END, K_DOWN, K_PGDN, K_INS, K_DEL };
 typedef struct {
     int fd; surf s; rect dirty; bool focused; int mods; void *map; u64 maplen; char title[64]; const char *icon;
-    void (*key)(int code, int mods, int ch); void (*mouse)(int x, int y, int buttons, int changed, int wheel); void (*resized)(void); void (*closed)(void); void (*draw)(void); void (*focus)(bool); void (*drop)(int x, int y, bool self); int flags; bool desk;      // desk: the layer of icons on the wallpaper
+    void (*key)(int code, int mods, int ch); void (*mouse)(int x, int y, int buttons, int changed, int wheel); void (*resized)(void); void (*closed)(void); void (*draw)(void); void (*focus)(bool); void (*drop)(int x, int y, bool self); void (*looked)(void); int flags; bool desk;      // desk: the layer of icons on the wallpaper
 } window;
 extern window win;
 bool win_open(const char *title, int w, int h); void win_title(const char *t); void win_plain(bool on); void win_damage(rect r); void win_redraw(void);
@@ -20,17 +21,8 @@ void clip_set(const char *s, u64 n); char *clip_get(void); void clip_png_set(con
 typedef struct { const char *label, *key; int id; bool off, mark; } item;     // no label: a line between groups
 void menu_show(int x, int y, const item *it, int n); int menu_mouse(int x, int y, int btn, int chg); int menu_key(int code, int ch); void menu_paint(void); bool menu_open(void);
 void ask_show(const char *title, const char *text, const char *yes, bool danger); int ask_mouse(int x, int y, int btn, int chg); int ask_key(int code, int ch); void ask_paint(void);     // 1 yes, 2 no, 0 still open; yes = 0: only an OK button
-bool wallpaper_set(const char *path); bool open_path(const char *path);                                   // open a file or folder with the right application
+void notify(const char *title, const char *text, const char *icon); bool wallpaper_set(const char *path); bool open_path(const char *path);                                   // open a file or folder with the right application
 // Shared look
-#define C_BG 0xff1b1e25
-#define C_PANEL 0xff23272f
-#define C_CARD 0xff2b303a
-#define C_HOVER 0xff363c48
-#define C_LINE 0xff3b4250
-#define C_TEXT 0xffe6e9ef
-#define C_DIM 0xff98a1b2
-#define C_ACC 0xff4c8dff
-#define C_RED 0xffe5534b
 void icon_draw(surf *s, int x, int y, int size, const char *name);  // folder file image text term gear edit power globe drive desktop search
 bool button(rect r, const char *label, bool primary, bool hover);
 const char *file_icon(const char *name, u32 mode); void fmt_size(char *b, int n, u64 v);
