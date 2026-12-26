@@ -30,7 +30,7 @@ static u32 ms(void) { return now_ns() / 1000000; }
 static void wsend(struct win *w, msg m, int fd) { desk_send(w->fd, &m, fd); }
 // The picture of a window whose program draws with the graphics chip lies in a buffer of the chip, too: then the chip copies it there and from there onto the screen, and the processor is not needed.
 static bool chipped(struct surface *s) { if (s->cur && s->cur->pool->gem) return true; for (int i = 0; i < s->nk; i++) if (chipped(s->kids[i])) return true; return false; }      // Firefox draws in a layer of its own over the window that GTK has made
-static bool nochip; static int chip_picture(u64 n, u32 *h) { u64 a[4] = {n, 4096, 2, 0}; *h = 0; if (nochip || chip < 0 || SC(16, chip, 0xc0206440, a, 0, 0, 0) < 0) return -1; u32 p[3] = {a[0], O_CLOEXEC | O_RDWR}; if (SC(16, chip, 0xc00c642d, p, 0, 0, 0) < 0) { chip_drop(a[0]); return -1; } *h = a[0]; return p[2]; }
+static bool nochip; static int chip_picture(u64 n, u32 *h) { u64 a[4] = {n, 4096, 2, 0}; *h = 0; if (nochip || chip_fd < 0 || SC(16, chip_fd, 0xc0206440, a, 0, 0, 0) < 0) return -1; u32 p[3] = {a[0], O_CLOEXEC | O_RDWR}; if (SC(16, chip_fd, 0xc00c642d, p, 0, 0, 0) < 0) { chip_drop(a[0]); return -1; } *h = a[0]; return p[2]; }
 static void wbuffer(struct win *w, int W, int H) {
     u64 n = ((u64)W * H * 4 + 4095) & ~4095ull; u32 h = 0; int f = chipped(w->sf) ? chip_picture(n, &h) : -1; if (f < 0) { f = memfd("way"); ftruncate(f, n); } chip_drop(w->gem); w->gem = h; u32 *p = mmap(0, n, 3, 1, f, 0); if (w->map) munmap(w->map, w->n); w->map = p; w->n = n; w->s = surf_wrap(p, W, H, W); w->dirty = (rect){0, 0, W, H}; msg m = {.type = M_WIN, .a = W, .b = H, .d = (w->sf->deco ? 0 : 1) | (w->max ? 2 : 0) | 8 | (h ? 16 : 0), .e = MIN(w->sf->minw, 0xffff) | MIN(w->sf->minh, 0x7fff) << 16}; strlcpy(m.s, w->title[0] ? w->title : "Program", 64); strlcpy(m.s + 64, strstr(w->app, "irefox") || strstr(w->app, "hrom") ? "globe" : "file", 32); wsend(w, m, f); close(f); w->sent = true; w->w = W; w->h = H; }
 static void origin(struct surface *s, int *x, int *y) {             // position of a surface inside its window
@@ -67,7 +67,7 @@ static void drop_popup(struct surface *s) { for (int i = 0; i < npop; i++) if (p
 static void unmap_win(struct surface *s) { struct win *w = s->win; if (!w) return; for (struct win **p = &wins; *p; p = &(*p)->next) if (*p == w) { *p = w->next; break; } close(w->fd); if (w->map) munmap(w->map, w->n); chip_drop(w->gem); free(w); s->win = 0; if (kfocus && winof(kfocus) == 0) unfocus(); }
 // Pictures that the graphics chip has drawn come as files, too. They can be read like any other memory, once the chip is done with them.
 static int gpu = -1; static bool has_gpu(void) { struct stat s; return !stat("/dev/dri/renderD128", &s); }
-static u32 gem(int fd) { u32 h = chip_take(fd); gpu = chip; return h; }
+static u32 gem(int fd) { u32 h = chip_take(fd); gpu = chip_fd; return h; }
 static void drawn(struct pool *p) { if (!p->gem) return; u64 a[2] = {p->gem, now_ns() + 100000000}; SC(16, gpu, 0xc0106447, a, 0, 0, 0); }
 static void unref(struct pool *p) { if (--p->refs) return; if (p->gem) { u32 a[2] = {p->gem}; SC(16, gpu, 0x40086409, a, 0, 0, 0); } if (p->p) munmap(p->p, p->n); if (p->fd >= 0) close(p->fd); free(p); }
 // GTK waits for three pictures to be shown before it has drawn a new size. While one is awaited they count as shown at once, which gives 23 sizes a second instead of 15 with Firefox.
