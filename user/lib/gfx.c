@@ -153,12 +153,18 @@ static void outline(font *f, int g, struct ras *r, const float *m, int depth) { 
         s = e + 1;
     }
 }
+// Letters the small fonts leave out, Cyrillic and Greek for example, come from the full Noto fonts if a package brought them. They are read when the first such letter turns up.
+static font *full(font *f) {
+    static font *have[3]; static bool tried[3]; int i = f == f_mono ? 2 : f == f_bold ? 1 : 0; if (tried[i]) return have[i]; tried[i] = true;
+    return have[i] = font_open((const char *[]){"/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Bold.ttf", "/usr/share/fonts/noto/NotoSansMono-Regular.ttf"}[i]);
+}
 static struct glyph *glyph(font *f, int size, u32 code) {
     if (f->ncache * 2 > f->cap) { struct glyph *o = f->cache; int oc = f->cap; f->cap *= 2; f->cache = calloc(f->cap, sizeof *o); for (int i = 0; i < oc; i++) if (o[i].size) { u32 h = (o[i].code * 31 + o[i].size) & (f->cap - 1); while (f->cache[h].size) h = (h + 1) & (f->cap - 1); f->cache[h] = o[i]; } free(o); }
     u32 h = (code * 31 + size) & (f->cap - 1); struct glyph *g;
     while ((g = &f->cache[h])->size) { if (g->code == code && g->size == size) return g; h = (h + 1) & (f->cap - 1); }
     f->ncache++; g->code = code; g->size = size; int id = gid(f, code);
     if (!id && code > 32 && f_sym && f != f_sym && gid(f_sym, code)) { struct glyph *q = glyph(f_sym, size, code); *g = *q; return g; }   // shared bitmap, never freed
+    if (!id && code > 32 && (f == f_sans || f == f_bold || f == f_mono)) { font *b = full(f); if (b && gid(b, code)) { struct glyph *q = glyph(b, size, code); *g = *q; return g; } }
     if (!id && code > 32) id = gid(f, 0xfffd);
     float k = (float)size / f->upm; int hm = MIN(id, f->nhm - 1); g->adv = rd16(f->hmtx + hm * 4) * k + .5f;
     u8 *p = gdata(f, id); if (!p) return g;
