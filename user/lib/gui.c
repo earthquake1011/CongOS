@@ -60,6 +60,7 @@ bool open_path(const char *p) {                                      // folders,
     else if (s.mode & 0111 && !strcmp(i, "term")) { char h[4] = {0}; int f = open(p, O_RDONLY, 0); if (f >= 0) { read(f, h, 4); close(f); } bool elf = !memcmp(h, "\177ELF", 4); if (elf && contains(p, "/run/desk")) { a[0] = (char *)p; a[1] = 0; } else if (elf || (h[0] == '#' && h[1] == '!')) { setenv("CONGOS_RUN", p); a[0] = "term"; a[1] = "sh"; a[2] = "-c"; a[3] = "\"$CONGOS_RUN\"; echo; exec sh"; a[4] = 0; } }
     launch(a); return true;
 }
+bool wallpaper_set(const char *p) { surf i; msg m = {.type = M_WALLPAPER}; if (strlen(p) >= sizeof m.s || !image_load(p, &i)) return false; free(i.px); strlcpy(m.s, p, sizeof m.s); return desk_send(win.fd, &m, -1) >= 0; }
 // --- menu
 static item mi[24]; static int mn, mh; static rect mr; static int ih(const item *t) { return t->label ? 28 : 9; }
 bool menu_open(void) { return mn; }

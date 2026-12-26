@@ -20,7 +20,7 @@ void clip_set(const char *s, u64 n); char *clip_get(void); void clip_png_set(con
 typedef struct { const char *label, *key; int id; bool off, mark; } item;     // no label: a line between groups
 void menu_show(int x, int y, const item *it, int n); int menu_mouse(int x, int y, int btn, int chg); int menu_key(int code, int ch); void menu_paint(void); bool menu_open(void);
 void ask_show(const char *title, const char *text, const char *yes, bool danger); int ask_mouse(int x, int y, int btn, int chg); int ask_key(int code, int ch); void ask_paint(void);     // 1 yes, 2 no, 0 still open; yes = 0: only an OK button
-bool open_path(const char *path);                                   // open a file or folder with the right application
+bool wallpaper_set(const char *path); bool open_path(const char *path);                                   // open a file or folder with the right application
 // Shared look
 #define C_BG 0xff1b1e25
 #define C_PANEL 0xff23272f
