@@ -1,11 +1,11 @@
 // NVMe: one admin queue, one I/O queue pair with 64 entries, one interrupt.
 #include "pci.h"
 #include "blk.h"
-struct blk *blks;
+struct blk *blks; u64 disk_in, disk_out;
 void blk_add(struct blk *b) { struct blk **p = &blks; while (*p) p = &(*p)->next; *p = b; }
 void part_done(struct bio *, int err);
 void bio_done(struct bio *b, int err) { if (b->own) { part_done(b, err); return; } struct biow *w = b->w; if (err) w->err = err; if (!--w->pending && w->t) thread_wake(w->t); }
-void bio_submit(struct bio *b, struct biow *w) { b->w = w; w->pending++; if (b->block + b->n > b->b->blocks || !b->n || b->n > BIO_MAX) { bio_done(b, EIO); return; } b->b->submit(b->b, b); }
+void bio_submit(struct bio *b, struct biow *w) { b->w = w; w->pending++; if (!b->own) *(b->write ? &disk_out : &disk_in) += (u64)b->n << 12; if (b->block + b->n > b->b->blocks || !b->n || b->n > BIO_MAX) { bio_done(b, EIO); return; } b->b->submit(b->b, b); }
 int bio_wait(struct biow *w) { u64 f = irq_save(); w->t = cur; while (w->pending) wait_on(0, 0); w->t = 0; irq_restore(f); return -w->err; }
 int blk_rw(struct blk *b, u64 block, u32 n, void *buf, bool write) {
     struct bio *q = kzalloc(sizeof *q); struct biow w = {0}; int r = 0;

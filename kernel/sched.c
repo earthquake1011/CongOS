@@ -67,7 +67,7 @@ static struct thread *pick(u32 cpu) {
 }
 void schedule(void) {
     u64 f = irq_save(); struct cpu *c = this_cpu(); struct thread *p = c->run, *n;
-    c->need_resched = false; c->idling = false; u64 now = now_ns(); p->utime += now - p->ran;
+    c->need_resched = false; c->idling = false; u64 now = now_ns(); p->utime += now - p->ran; if (p != c->idle && now - c->seen > 20000000) power_sample(c, now);
     if (p->state == T_RUN && p != c->idle) { bool better = false; for (int k = 0; k <= p->cls; k++) better |= rq[k].head != 0; if (!better && now < c->slice_end) { p->ran = now; rearm(); irq_restore(f); return; } }
     n = pick(c->id);
     if (!n && p->state == T_RUN) n = p;

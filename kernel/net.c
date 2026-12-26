@@ -6,7 +6,7 @@ struct iov { u8 *base; u64 len; };
 struct netif *netifs; static struct { u32 ip; u8 mac[6]; u64 at; bool ok; } arp[32]; static struct pend { struct pend *next; struct netif *nif; u32 ip, len; u64 at; u8 d[]; } *pends;
 static const u8 bcast[6] = {255, 255, 255, 255, 255, 255}; static u16 ipid;
 static u32 sum(const void *d, u32 n, u32 s) { const u8 *p = d; u64 t = s; while (n >= 8) { u64 v; __builtin_memcpy(&v, p, 8); t += (u32)v; t += v >> 32; p += 8; n -= 8; } while (n > 1) { t += p[0] | p[1] << 8; p += 2; n -= 2; } if (n) t += *p; while (t >> 16) t = (t & 0xffff) + (t >> 16); return t; }
-static void eth(struct netif *n, const u8 *mac, u16 type, u8 *f, u32 len) { memcpy(f, mac, 6); memcpy(f + 6, n->mac, 6); f[12] = type >> 8; f[13] = type; n->send(n, f, len + 14); }
+static void eth(struct netif *n, const u8 *mac, u16 type, u8 *f, u32 len) { memcpy(f, mac, 6); memcpy(f + 6, n->mac, 6); f[12] = type >> 8; f[13] = type; n->txb += len + 14; n->txp++; n->send(n, f, len + 14); }
 static void arp_send(struct netif *n, int op, u32 ip, const u8 *mac) { u8 f[60] = {0}; static const u8 h[] = {0, 1, 8, 0, 6, 4, 0}; memcpy(f + 14, h, 7); f[21] = op; memcpy(f + 22, n->mac, 6); memcpy(f + 28, &n->ip, 4); if (op == 2) memcpy(f + 32, mac, 6); memcpy(f + 38, &ip, 4); eth(n, op == 1 ? bcast : mac, 0x806, f, 46); }
 static void arp_learn(u32 ip, const u8 *mac) {
     int k = 0; for (int i = 0; i < 32; i++) { if (arp[i].ip == ip) { k = i; break; } if (arp[i].at < arp[k].at) k = i; } arp[k].ip = ip; memcpy(arp[k].mac, mac, 6); arp[k].at = now_ns(); arp[k].ok = true;
@@ -129,6 +129,7 @@ static void ip_rx(struct netif *n, u8 *p, u32 len) {
     else if (p[9] == 1 && len >= 8) { if (d[0] == 8 && len < 1480) { u8 f[1520]; memcpy(f + 34, d, len); f[34] = 0; f[36] = f[37] = 0; u16 c = ~sum(f + 34, len, 0); memcpy(f + 36, &c, 2); ip_out(n, dst, src, 1, f, len); } else if (d[0] == 0) for (struct sock *s = socks; s; s = s->next) if (s->icmp && !memcmp(&s->lport, d + 4, 2)) { struct dgram *g = kmalloc(sizeof *g + len); g->next = 0; g->ip = src; g->port = 0; g->len = len; memcpy(g->d, d, len); *s->dgt = g; s->dgt = &g->next; s->dgq += len; ev_wake(&s->q); } }
 }
 void net_rx(struct netif *n, const u8 *f, u32 len) {
+    n->rxb += len; n->rxp++;
     if (len < 34) return; u16 t = f[12] << 8 | f[13];
     if (t == 0x800) { ip_rx(n, (u8 *)f + 14, len - 14); return; } if (t != 0x806 || len < 42) return; u32 sip, tip; memcpy(&sip, f + 28, 4); memcpy(&tip, f + 38, 4); if (n->ip && tip == n->ip) { arp_learn(sip, f + 22); if (f[21] == 1) arp_send(n, 2, sip, f + 22); }
 }
@@ -183,6 +184,6 @@ s64 inet_syscall(int nr, struct regs *r, struct file *f) {
     }
     return -EOPNOTSUPP;
 }
-static s64 info_read(struct file *f, void *b, u64 n, s64 *pos) { char t[1024]; int l = 0; if (PROC->ns.net != NET_FIRST) return 0; for (struct netif *i = netifs; i; i = i->next) { u8 *a = (u8 *)&i->ip, *g = (u8 *)&i->gw; l += snprintf(t + l, sizeof t - l, "%s %s %u.%u.%u.%u gw %u.%u.%u.%u mac %02x:%02x:%02x:%02x:%02x:%02x\n", i->name, i->up ? "up" : "down", a[0], a[1], a[2], a[3], g[0], g[1], g[2], g[3], i->mac[0], i->mac[1], i->mac[2], i->mac[3], i->mac[4], i->mac[5]); } if (*pos >= l) return 0; n = MIN(n, (u64)(l - *pos)); memcpy(b, t + *pos, n); *pos += n; return n; }
+static s64 info_read(struct file *f, void *b, u64 n, s64 *pos) { char t[1024]; int l = 0; if (PROC->ns.net != NET_FIRST) return 0; for (struct netif *i = netifs; i; i = i->next) { u8 *a = (u8 *)&i->ip, *g = (u8 *)&i->gw; l += snprintf(t + l, sizeof t - l, "%s %s %u.%u.%u.%u gw %u.%u.%u.%u mac %02x:%02x:%02x:%02x:%02x:%02x in %lu out %lu\n", i->name, i->up ? "up" : "down", a[0], a[1], a[2], a[3], g[0], g[1], g[2], g[3], i->mac[0], i->mac[1], i->mac[2], i->mac[3], i->mac[4], i->mac[5], i->rxb, i->txb); } if (*pos >= l) return 0; n = MIN(n, (u64)(l - *pos)); memcpy(b, t + *pos, n); *pos += n; return n; }
 static const struct fops info_ops = {.read = info_read};
 void net_init(void) { netth = thread_new("net", worker, 0); lothread = thread_new("loopback", loworker, 0); thread_ready(netth); thread_ready(lothread); dev_add("net", &info_ops, 0); }

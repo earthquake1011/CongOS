@@ -103,7 +103,7 @@ enum { T_RUN, T_BLOCK, T_DEAD };
 // Per-CPU block, reached through %gs in kernel mode. The first fields are used from assembly.
 struct cpu {
     struct thread *run; struct cpu *self; u64 user_rsp, krsp;      // offsets 0, 8, 16, 24
-    struct thread *idle, *zombie; u64 slice_end, armed, cr3, look;
+    struct thread *idle, *zombie; u64 slice_end, armed, cr3, look, seen, aperf, mperf; u32 speed;
     volatile bool need_resched, idling, online, locked, flush; u32 id, lapic;
     u64 gdt[8]; struct __attribute__((packed)) { u32 r0; u64 rsp[3], r1, ist[7], r2; u16 r3, iomap; } tss;
 };
@@ -130,5 +130,5 @@ bool wait_on(struct waitq *, u64 deadline_ns);   // deadline 0 = forever; false 
 void wake_all(struct waitq *); void wake_one(struct waitq *); void thread_wake(struct thread *);
 void sleep_ns(u64);
 void sched_tick(void);
-void idle_loop(void);
+void idle_loop(void); void power_sample(struct cpu *c, u64 now);        // notes how fast this processor has run lately
 #define WAIT_UNTIL(q, cond) do { u64 f_ = irq_save(); while (!(cond)) wait_on(q, 0); irq_restore(f_); } while (0)
