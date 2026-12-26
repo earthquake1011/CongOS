@@ -1,7 +1,7 @@
 #pragma once
 #include "gfx.h"
 // Window protocol: fixed-size messages over /run/desk; pixels live in a memfd shared with the desktop.
-enum { M_WIN = 1, M_DAMAGE, M_TITLE, M_WALLPAPER, M_POWER, M_PLAIN, M_RAISE, M_FULL, M_KEY = 10, M_MOUSE, M_RESIZE, M_CLOSE, M_FOCUS, M_DROP };
+enum { M_WIN = 1, M_DAMAGE, M_TITLE, M_WALLPAPER, M_POWER, M_PLAIN, M_RAISE, M_FULL, M_KEY = 10, M_MOUSE, M_RESIZE, M_CLOSE, M_FOCUS, M_DROP, M_MOVE, M_MIN, M_MAX };      // M_WIN: a, b size, d: 1 draws its own title, 2 starts maximized, e: smallest size. The picture is shown when the first M_DAMAGE follows. M_MOVE: the title was pulled, or the edges in a
 #define PANEL_H 48                                                  // the taskbar
 typedef struct { u32 type; s32 a, b, c, d, e; char s[232]; } msg;           // M_MOUSE: s[0] = modifier keys, d = wheel, more than 0 is up
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
