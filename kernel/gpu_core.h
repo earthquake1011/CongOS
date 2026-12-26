@@ -21,18 +21,20 @@ static bool psp_do(const char *what, u32 id, const u32 *arg, int n) {
     gv[f] = G.mc + V_CMD; gv[f + 1] = (G.mc + V_CMD) >> 32; gv[f + 3] = G.mc + V_FENCE; gv[f + 4] = (G.mc + V_FENCE) >> 32; gv[f + 5] = G.fence; gv_done(); G.psp = (G.psp + 16) % 0x400; gw(MP0(0x83), G.psp);
     int t = 0; for (;; t++) { gv_fresh(); if (gv[V_FENCE / 4] == G.fence) break; if (t == 3000) { g_say("gpu: %s: the security processor does not answer\n", what); return false; } g_ms(1); } u32 st = gv[c + 216]; if (st) g_say("gpu: %s refused, %x\n", what, st); return !st; }
 static bool psp_give(const char *what, const u8 *p, u32 n, u32 type) { if (!n || n > MB) return false; for (u32 k = 0; k < (n + 3) / 4; k++) { u32 w = 0; memcpy(&w, p + k * 4, MIN(4u, n - k * 4)); gv[V_FW / 4 + k] = w; } u64 a = G.mc + V_FW; return psp_do(what, 6, (u32[]){a, a >> 32, n, type}, 4); }
+static bool psp_open(void) { for (int i = 0; i < 0x3000 / 4; i++) gv[V_QUEUE / 4 + i] = 0; gv_done(); u64 q = G.mc + V_QUEUE; gw(MP0(0x85), q); gw(MP0(0x86), q >> 32); gw(MP0(0x87), 0x1000); gw(MP0(0x80), 2 << 16); g_ms(20); if (!psp_answer()) { g_say("gpu: no queue to the security processor\n"); return false; } G.psp = gr(MP0(0x83)) % 0x400; G.fence = 0; return true; }
+static void psp_close(void) { gw(MP0(0x80), 3 << 16); g_ms(20); psp_answer(); }
 static void video_where(u32 lo, u32 hi, u32 size), video_find(void);
 static bool firmware(void) {
     if (gr(GC1(0x4c00)) & 1) { video_find(); return true; }                             // still there from before a handover
     if (!gr(MP0(0x91)) || (gr(MP0(0x80)) & 0x8000ffff) != 0x80000000) { g_say("gpu: the security processor is not ready\n"); return false; }
     static const struct { const char *n; u8 type; } f[] = {{"sdma", 9}, {"ce", 3}, {"pfp", 2}, {"me", 1}, {"mec", 4}, {"rlc", 8}}; u32 *h[6], *v; u64 l[6], vl = 0; for (int i = 0; i < 6; i++) { h[i] = g_file(f[i].n, &l[i]); if (!h[i] || l[i] < 160 || h[i][0] != l[i] || h[i][6] + (u64)h[i][5] > l[i]) { g_say("gpu: firmware file %s is missing or broken\n", f[i].n); return false; } }
-    for (int i = 0; i < 0x3000 / 4; i++) gv[V_QUEUE / 4 + i] = 0; gv_done(); u64 q = G.mc + V_QUEUE; gw(MP0(0x85), q); gw(MP0(0x86), q >> 32); gw(MP0(0x87), 0x1000); gw(MP0(0x80), 2 << 16); g_ms(20); if (!psp_answer()) { g_say("gpu: no queue to the security processor\n"); return false; } G.psp = gr(MP0(0x83)) % 0x400; G.fence = 0;
+    if (!psp_open()) return false;
     u64 t = G.mc + V_TMR, p = G.pa + V_TMR; bool ok = psp_do("protected memory", 5, (u32[]){t, t >> 32, 4 * MB, 2, p, p >> 32}, 6);
     for (int i = 0; i < 6 && ok; i++) { u32 *x = h[i], n = x[5]; u8 *c = (u8 *)x + x[6];
         if (i == 4) { u32 jo = x[9] * 4, jn = x[10] * 4; ok = jo + (u64)jn <= n && psp_give("mec", c, n - jn, 4) && psp_give("mec table", c + jo, jn, 5); continue; }
         if (i == 5) { for (int k = 0; k < 3 && ok; k++) { u32 s = x[29 + k * 4], o = x[30 + k * 4]; ok = o + (u64)s <= l[5] && psp_give("rlc list", (u8 *)x + o, s, (u8[]){22, 20, 21}[k]); } if (!ok) break; } ok = psp_give(f[i].n, c, n, f[i].type); }
     if (ok && (v = g_file("vcn", &vl)) && vl > 160 && v[0] == vl && v[6] + (u64)v[5] <= vl && psp_give("video", (u8 *)v + v[6], v[5], 13)) video_where(gv[V_CMD / 4 + 218], gv[V_CMD / 4 + 219], vl);      // without it everything but video works
-    gw(MP0(0x80), 3 << 16); g_ms(20); psp_answer(); return ok; }
+    psp_close(); return ok; }
 // --- the memory hubs
 static u32 pt_page(void) { for (u32 i = 0; i < NPT; i++) if (!(G.pt[i / 8] >> (i & 7) & 1)) { G.pt[i / 8] |= 1 << (i & 7); G.ptused++; for (int k = 0; k < 1024; k++) gv[(V_PT + i * 4096) / 4 + k] = 0; return i + 1; } return 0; }      // number of a zeroed table page, 0: none left
 static void gmask(u32 r, u32 mask, u32 v) { gw(r, (gr(r) & ~mask) | (v & mask)); }
