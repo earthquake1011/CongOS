@@ -1,6 +1,6 @@
 // The graphics part (GFX 9) of AMD's Renoir and Lucienne chips: starting it, address spaces for programs, and running their commands. Included by kernel/gpu.c, and by tools/gpu/core.c, which tries
 // the same code from a program through /dev/gpulab. Whoever includes it gives: gr(r), gw(r, v) registers; gv the first 128 MiB of the chip's memory; gv_done() what was written there has arrived;
-// gv_fresh() reads there are not old copies; g_ms(n); g_now(); g_say(...) log; g_file(name, &size) a firmware file; g_pages(order, &physical) zeroed memory.
+// gv_fresh() reads there are not old copies; g_ms(n); udelay(us); g_now(); g_say(...) log; g_file(name, &size) a firmware file; g_pages(order, &physical) zeroed memory.
 // After Linux's amdgpu driver (psp_v12_0.c, gfxhub_v1_0.c, mmhub_v1_0.c, gfx_v9_0.c, gmc_v9_0.c, soc15d.h), Copyright Advanced Micro Devices, Inc., MIT licence; its text is in kernel/display.c.
 #pragma once
 #define GC(r) (0x2000 + (r))
@@ -38,7 +38,11 @@ static bool firmware(void) {
 // --- the memory hubs
 static u32 pt_page(void) { for (u32 i = 0; i < NPT; i++) if (!(G.pt[i / 8] >> (i & 7) & 1)) { G.pt[i / 8] |= 1 << (i & 7); G.ptused++; for (int k = 0; k < 1024; k++) gv[(V_PT + i * 4096) / 4 + k] = 0; return i + 1; } return 0; }      // number of a zeroed table page, 0: none left
 static void gmask(u32 r, u32 mask, u32 v) { gw(r, (gr(r) & ~mask) | (v & mask)); }
-static bool forget(u32 L, u32 ids) { gw(L + 0x63, 0x7c0000 | ids); for (int i = 0; i < 500; i++) { if ((gr(L + 0x75) & ids) == ids) return true; g_ms(1); } return false; }
+// The chip forgets the addresses of some views. It answers in microseconds, but remembers only the last question: with two at a time, one who decodes and one who draws, the first waited half a second for an
+// answer that had been wiped out. So one after the other, without sleeping at first, and an answer that stays away is asked for again.
+static bool forget(u32 L, u32 ids) { static bool asked; while (asked) g_ms(1); asked = true; bool ok = false;
+    for (int turn = 0; turn < 50 && !ok; turn++) { gw(L + 0x63, 0x7c0000 | ids); gr(L + 0x63); for (int i = 0; i < 100 && !(ok = (gr(L + 0x75) & ids) == ids); i++) udelay(1); for (int i = 0; i < 3 && !ok; i++) { g_ms(1); ok = (gr(L + 0x75) & ids) == ids; } }
+    asked = false; if (!ok) { static bool told; if (!told) g_say("gpu: does not answer that it forgot old addresses\n"); told = true; } return ok; }
 static bool hub(u32 L, u32 M) {
     u64 t = (G.pa + V_TABLE) | 1, s = G.pa + V_STRAY; gw(L + 0xab, t); gw(L + 0xac, t >> 32); gw(L + 0xcb, WINDOW >> 12); gw(L + 0xcc, WINDOW >> 44); gw(L + 0xeb, (WINDOW >> 12) + WINPAGES - 1); gw(L + 0xec, WINDOW >> 44);
     gw(M + 4, 0); gw(M + 3, 0xffffff); gw(M + 2, 0); gw(M + 5, G.mc >> 18); gw(M + 6, (G.end >> 18) + 1); gw(M - 0x14, s >> 12); gw(M - 0x13, s >> 44); gw(L + 14, s >> 12); gw(L + 15, s >> 44); gmask(L + 8, 1 << 18, 1 << 18);

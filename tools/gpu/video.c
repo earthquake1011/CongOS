@@ -5,7 +5,7 @@
 //   video start [again]     loads the firmware, starts the part, lets it write a register and a number into memory, stops it; three times
 #include "lab.h"
 static int logfd = -1; static void say(const char *f, ...) { char b[600]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); printf("%s", b); flush(); if (logfd >= 0) { write(logfd, b, strlen(b)); SC(74, logfd, 0, 0, 0, 0, 0); } }
-static volatile u32 *gv; static u32 gr(u32 r) { return rd(r); } static void gw(u32 r, u32 v) { if (r >> 8 == 0x162) say("  to the power processor: %x = %x\n", r, v); wr(r, v); } static void g_ms(int n) { sleep_ms(n); } static u64 g_now(void) { return now_ns(); }
+static volatile u32 *gv; static u32 gr(u32 r) { return rd(r); } static void gw(u32 r, u32 v) { if (r >> 8 == 0x162) say("  to the power processor: %x = %x\n", r, v); wr(r, v); } static void udelay(u64 n) { for (u64 t = now_ns() + n * 1000; now_ns() < t;) __asm__ volatile("pause"); } static void g_ms(int n) { sleep_ms(n); } static u64 g_now(void) { return now_ns(); }
 #define g_say say
 #define ALIGN_UP(x, a) (((x) + (a) - 1) & ~((u64)(a) - 1))
 static void gv_fresh(void) { wr(0xf20 + 0xd1, 1); __asm__ volatile("mfence"); } static void gv_done(void) { __asm__ volatile("sfence"); (void)gv[(65 << 20) / 4 - 1]; __asm__ volatile("mfence"); sleep_ms(1); }
