@@ -4,8 +4,8 @@
 struct look {
     const char *name, *like;                                          // like: what it resembles, for Settings
     bool light; u32 bg, panel, card, hover, line, text, dim, acc, red, field;       // the inside of windows; field: where text is typed
-    u8 rad, buttons, bar; bool middle, genie;                         // corners; buttons: 0 flat, 1 glossy, 2 dots on the left, 3 dots on the right; bar: 0 names, 1 pictures in the middle, 2 a dock; middle: centred titles; genie: windows are sucked into the bar
-    u32 title, title2, ttext, ttext2, tray, btext, bdim, pop;         // titles of the active window and the others, the taskbar, menus. Not solid: the wallpaper shines through
+    u8 rad, buttons, bar; bool middle, genie;                         // corners; buttons: 0 flat, 1 glossy, 2 dots on the left, 3 dots on the right; bar: 0 names, 1 pictures in the middle, 2 a dock, 3 big pictures on the left; edge: width of the glass around a window; shine: streaks of light on the glass; middle: centred titles; genie: windows are sucked into the bar
+    u32 title, title2, ttext, ttext2, tray, btext, bdim, pop; u8 edge; bool shine;      // titles of the active window and the others, the taskbar, menus. Not solid: the wallpaper shines through
 };
 extern struct look look; extern const struct look looks[]; extern const int nlooks; extern int lang; extern bool moves, sheer;      // moves: windows and menus are animated, sheer: see-through surfaces
 void look_load(void); void look_dark(void);                          // look_dark: the colors of the first look whatever was chosen, for programs that draw over the screen
